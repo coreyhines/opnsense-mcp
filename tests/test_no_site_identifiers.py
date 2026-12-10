@@ -128,6 +128,9 @@ ALLOWED_DOMAINS = frozenset(
         "cyclonedx.org",
         "aquasec.com",
         "gitguardian.com",
+        # Node binary for forgejo/upload-artifact in the security gates job
+        # (same class of pinned release tarball as github.com for gitleaks/trivy).
+        "nodejs.org",
         # Third parties named in documentation and examples rather than
         # depended on: a smart thermostat as an example DHCP client, and the
         # documentation sites for tools this project uses.
