@@ -21,5 +21,5 @@ pydantic-settings>=2.15.0
 pyjwt>=2.14.0
 urllib3>=2.8.0
 authlib>=1.9.1
-dnspython>=2.9.0
+dnspython>=2.9.2
 joserfc>=1.7.5

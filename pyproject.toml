@@ -31,10 +31,10 @@ dependencies = [
     "pyjwt>=2.14.0",
     "urllib3>=2.8.0",
     # Transitive floors (fastmcp/mcp): Trivy CRITICAL/HIGH on the resolved lock
-    # (authlib CVE-2026-96760/114615/114616, dnspython CVE-2026-114605,
-    # joserfc CVE-2026-119283).
+    # (authlib CVE-2026-96760/114615/114616, dnspython CVE-2026-114605 /
+    # CVE-2026-128089, joserfc CVE-2026-119283).
     "authlib>=1.9.1",
-    "dnspython>=2.9.0",
+    "dnspython>=2.9.2",
     "joserfc>=1.7.5",
 ]
 
