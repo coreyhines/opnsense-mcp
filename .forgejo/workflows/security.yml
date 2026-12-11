@@ -33,12 +33,23 @@ env:
   TRIVY_SHA256: "bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea"
   SEMGREP_VERSION: "1.173.0"
   GGSHIELD_VERSION: "1.51.0"
+  # ensurepip in python:3.12-slim still ships pip 25.0.1; that release has a
+  # dozen PYSEC/CVE findings. Audit/SBOM venvs must upgrade past 26.2 before
+  # pip-audit runs, or the gate fails on the bootstrap tool rather than the
+  # production lock (uv.lock / requirements.lock stay clean under Trivy).
+  PIP_VERSION: "26.2"
+  # Node is required by forgejo/upload-artifact@v4 (JS action). Keep the
+  # python slim image for semgrep's manylinux wheel; install a pinned Node
+  # binary into the job instead of changing the runner host.
+  NODE_VERSION: "20.19.5"
+  NODE_SHA256: "315046739a513a70e03a4a55a8afda8cf979f30852e576075c340084e3f8ac0f"
 
 jobs:
   gates:
     runs-on: ${{ vars.OPNSENSE_MCP_RUNNER }}
     container:
       # glibc, not alpine: semgrep ships only a manylinux wheel for x86_64.
+      # Node is layered on in "Install pinned scanners" for upload-artifact.
       image: docker.io/library/python:3.12-slim-bookworm
     steps:
       - name: Install git and curl
@@ -48,7 +59,7 @@ jobs:
           # fetch should not fail the run.
           for attempt in 1 2 3; do
             if apt-get update && apt-get install -y --no-install-recommends \
-                git curl ca-certificates; then
+                git curl ca-certificates xz-utils; then
               exit 0
             fi
             echo "package install attempt ${attempt} failed" >&2
@@ -68,8 +79,12 @@ jobs:
             "https://github.com/aquasecurity/trivy/releases/download/v${TRIVY_VERSION}/trivy_${TRIVY_VERSION}_Linux-64bit.tar.gz"
           echo "${TRIVY_SHA256}  trivy.tgz" | sha256sum -c -
           tar -xzf trivy.tgz -C /usr/local/bin trivy
-          # Separate venvs: neither tool's dependencies may move the other's,
-          # or pip-audit's, which runs from the system interpreter as before.
+          curl -fsSLo node.tar.xz \
+            "https://nodejs.org/dist/v${NODE_VERSION}/node-v${NODE_VERSION}-linux-x64.tar.xz"
+          echo "${NODE_SHA256}  node.tar.xz" | sha256sum -c -
+          tar -xJf node.tar.xz -C /usr/local --strip-components=1
+          # Separate venvs: neither tool's dependencies may move the other's
+          # or pip-audit's (which targets its own venv via PIPAPI_PYTHON_LOCATION).
           python3 -m venv /opt/semgrep
           /opt/semgrep/bin/pip install --quiet "semgrep==${SEMGREP_VERSION}"
           ln -s /opt/semgrep/bin/semgrep /usr/local/bin/semgrep
@@ -80,6 +95,7 @@ jobs:
           trivy --version
           semgrep --version
           ggshield --version
+          node --version
       - name: Checkout
         id: checkout
         # Inline git: actions/checkout@v6 is copied into /var/run/act inside the
@@ -137,7 +153,23 @@ jobs:
       - name: gitleaks
         id: gitleaks
         if: always() && steps.checkout.outcome == 'success'
-        run: gitleaks detect --config .gitleaks.toml --redact --log-opts main --verbose
+        # Inline checkout leaves a detached HEAD and remotes only
+        # (origin/main), so a bare "main" ref is missing on pull_request
+        # jobs. Materialize local main from the PR base SHA when Forgejo
+        # provides it, otherwise origin/main (push-to-main / dispatch).
+        env:
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+        run: |
+          set -euo pipefail
+          if [ -n "${PR_BASE_SHA:-}" ]; then
+            base_ref="${PR_BASE_SHA}"
+            git cat-file -e "${base_ref}^{commit}" 2>/dev/null \
+              || git fetch --no-tags origin "${base_ref}"
+          else
+            base_ref="$(git rev-parse --verify origin/main)"
+          fi
+          git branch -f main "${base_ref}"
+          gitleaks detect --config .gitleaks.toml --redact --log-opts main --verbose
 
       - name: ggshield secret scan
         id: gitguardian
@@ -201,11 +233,16 @@ jobs:
         if: always() && steps.checkout.outcome == 'success'
         run: |
           set -euo pipefail
-          pip install --quiet --upgrade "pip>=26.0"
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet pip-audit
           python3 -m venv .ci-venv-prod-audit
           . .ci-venv-prod-audit/bin/activate
+          # Upgrade the venv's ensurepip copy; system pip is a different tree.
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet --no-deps --require-hashes -r requirements.lock
+          # Force pip-audit onto the venv interpreter. Without this it audits
+          # /usr/local/bin/python3.12 and can miss lockfile CVEs (false clean).
+          export PIPAPI_PYTHON_LOCATION="${PWD}/.ci-venv-prod-audit/bin/python"
           pip-audit --progress-spinner off -f json -o pip-audit-prod.json
       - name: Upload pip-audit-prod
         if: always() && steps.checkout.outcome == 'success'
@@ -221,11 +258,13 @@ jobs:
         if: always() && steps.checkout.outcome == 'success'
         run: |
           set -euo pipefail
-          pip install --quiet --upgrade "pip>=26.0"
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet pip-audit
           python3 -m venv .ci-venv-sbom
           . .ci-venv-sbom/bin/activate
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet --no-deps --require-hashes -r requirements.lock
+          export PIPAPI_PYTHON_LOCATION="${PWD}/.ci-venv-sbom/bin/python"
           pip-audit --progress-spinner off -f cyclonedx-json -o sbom.cdx.json
       - name: Upload SBOM
         # Its own job uploaded only when the SBOM was produced; same here.
