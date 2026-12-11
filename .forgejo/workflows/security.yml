@@ -33,6 +33,11 @@ env:
   TRIVY_SHA256: "bbb64b9695866ce4a7a8f5c9592002c5961cab378577fa3f8a040df362b9b2ea"
   SEMGREP_VERSION: "1.173.0"
   GGSHIELD_VERSION: "1.51.0"
+  # ensurepip in python:3.12-slim still ships pip 25.0.1; that release has a
+  # dozen PYSEC/CVE findings. Audit/SBOM venvs must upgrade past 26.2 before
+  # pip-audit runs, or the gate fails on the bootstrap tool rather than the
+  # production lock (uv.lock / requirements.lock stay clean under Trivy).
+  PIP_VERSION: "26.2"
   # Node is required by forgejo/upload-artifact@v4 (JS action). Keep the
   # python slim image for semgrep's manylinux wheel; install a pinned Node
   # binary into the job instead of changing the runner host.
@@ -228,10 +233,12 @@ jobs:
         if: always() && steps.checkout.outcome == 'success'
         run: |
           set -euo pipefail
-          pip install --quiet --upgrade "pip>=26.0"
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet pip-audit
           python3 -m venv .ci-venv-prod-audit
           . .ci-venv-prod-audit/bin/activate
+          # Upgrade the venv's ensurepip copy; system pip is a different tree.
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet --no-deps --require-hashes -r requirements.lock
           # Force pip-audit onto the venv interpreter. Without this it audits
           # /usr/local/bin/python3.12 and can miss lockfile CVEs (false clean).
@@ -251,10 +258,11 @@ jobs:
         if: always() && steps.checkout.outcome == 'success'
         run: |
           set -euo pipefail
-          pip install --quiet --upgrade "pip>=26.0"
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet pip-audit
           python3 -m venv .ci-venv-sbom
           . .ci-venv-sbom/bin/activate
+          pip install --quiet --upgrade "pip>=${PIP_VERSION}"
           pip install --quiet --no-deps --require-hashes -r requirements.lock
           export PIPAPI_PYTHON_LOCATION="${PWD}/.ci-venv-sbom/bin/python"
           pip-audit --progress-spinner off -f cyclonedx-json -o sbom.cdx.json
