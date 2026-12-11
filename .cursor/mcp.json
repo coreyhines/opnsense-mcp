@@ -1,0 +1,10 @@
+{
+  "mcpServers": {
+    "opnsense": {
+      "command": "/Users/corey/code/agent-fence/gateway/clients/cursor-gateway-mcp.sh",
+      "args": [
+        "opnsense"
+      ]
+    }
+  }
+}
