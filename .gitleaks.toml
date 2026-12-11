@@ -3,7 +3,8 @@ title = "opnsense-mcp"
 [extend]
 useDefault = true
 
-[allowlist]
+[[allowlists]]
+id = "env-placeholders-and-reports"
 description = "Env var placeholders and gitleaks artifacts"
 paths = [
   '''\.gitleaks-baseline\.json$''',
@@ -11,4 +12,17 @@ paths = [
 ]
 regexes = [
   '''\$\{[A-Z][A-Z0-9_]+\}''',
+]
+
+# Historical finding: tests/test_deploy_probe.py:_FW_KEY is a fixture
+# ssh-ed25519 PUBLIC key string used only in known_hosts examples (not a
+# private key or credential). Verified by decoding the OpenSSH wire type.
+# gitleaks 8.30 allowlists require commits/paths/regexes/stopwords;
+# fingerprint-only entries are rejected. Editing HEAD cannot clear a
+# historical finding; commit allowlist is the supported mechanism.
+[[allowlists]]
+id = "fixture-deploy-probe-fw-pubkey"
+description = "test fixture ssh-ed25519 public key in known_hosts examples"
+commits = [
+  '''4cef520899520068cb8465b1309da365083df40a''',
 ]
