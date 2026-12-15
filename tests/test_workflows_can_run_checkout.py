@@ -93,3 +93,16 @@ def test_no_job_runs_an_unpinned_container_image() -> None:
         "container images must be pinned to a version tag, not `latest` or an "
         "implicit tag: " + ", ".join(unpinned)
     )
+
+
+def test_security_reports_installs_node_before_artifact_upload() -> None:
+    steps = _jobs(WORKFLOWS / "security.yml")["security_reports"]["steps"]
+    upload = next(
+        index
+        for index, step in enumerate(steps)
+        if "upload-artifact@" in step.get("uses", "")
+    )
+    assert any(
+        "apk add " in step.get("run", "") and "nodejs" in step["run"].split()
+        for step in steps[:upload]
+    )
