@@ -17,12 +17,16 @@ regexes = [
 # Historical finding: tests/test_deploy_probe.py:_FW_KEY is a fixture
 # ssh-ed25519 PUBLIC key string used only in known_hosts examples (not a
 # private key or credential). Verified by decoding the OpenSSH wire type.
-# gitleaks 8.30 allowlists require commits/paths/regexes/stopwords;
-# fingerprint-only entries are rejected. Editing HEAD cannot clear a
-# historical finding; commit allowlist is the supported mechanism.
-[[allowlists]]
-id = "fixture-deploy-probe-fw-pubkey"
+[[rules]]
+id = "generic-api-key"
+
+[[rules.allowlists]]
 description = "test fixture ssh-ed25519 public key in known_hosts examples"
+condition = "AND"
 commits = [
   '''4cef520899520068cb8465b1309da365083df40a''',
 ]
+paths = ['''^tests/test_deploy_probe\.py$''']
+regexTarget = "line"
+# Match the assignment and the base64 header of an OpenSSH Ed25519 public key.
+regexes = ['''(?m)^_FW_KEY = "AAAAC3NzaC1lZDI1NTE5AAAAI[A-Za-z0-9+/]{43}"$''']

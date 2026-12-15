@@ -104,6 +104,8 @@ jobs:
         # deploy/ci/forgejo-git-checkout.md.
         env:
           REPO_TOKEN: ${{ github.token }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
           server="${GITHUB_SERVER_URL:?}"
@@ -121,6 +123,13 @@ jobs:
           # Full history (was checkout fetch-depth: 0). Needed for
           # history scanners / risk map / mirror publish selection.
           git fetch --prune --no-tags origin "+refs/heads/*:refs/remotes/origin/*" "${sha}"
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
+            # Fetch missing event commits while origin still has checkout credentials.
+            for pr_sha in "${PR_BASE_SHA:?}" "${PR_HEAD_SHA:?}"; do
+              git cat-file -e "${pr_sha}^{commit}" 2>/dev/null \
+                || git fetch --no-tags origin "${pr_sha}"
+            done
+          fi
           git checkout --force "${sha}"
           git remote set-url origin "${base}"
 
@@ -153,23 +162,22 @@ jobs:
       - name: gitleaks
         id: gitleaks
         if: always() && steps.checkout.outcome == 'success'
-        # Inline checkout leaves a detached HEAD and remotes only
-        # (origin/main), so a bare "main" ref is missing on pull_request
-        # jobs. Materialize local main from the PR base SHA when Forgejo
-        # provides it, otherwise origin/main (push-to-main / dispatch).
         env:
           PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         run: |
           set -euo pipefail
-          if [ -n "${PR_BASE_SHA:-}" ]; then
-            base_ref="${PR_BASE_SHA}"
-            git cat-file -e "${base_ref}^{commit}" 2>/dev/null \
-              || git fetch --no-tags origin "${base_ref}"
+          if [ "${GITHUB_EVENT_NAME}" = pull_request ]; then
+            # Use the event SHAs so a merge checkout or a branch update
+            # cannot change which PR commits are scanned.
+            base_sha="$(git rev-parse --verify "${PR_BASE_SHA:?}^{commit}")"
+            head_sha="$(git rev-parse --verify "${PR_HEAD_SHA:?}^{commit}")"
+            scan_range="${base_sha}..${head_sha}"
           else
-            base_ref="$(git rev-parse --verify origin/main)"
+            git branch -f main "$(git rev-parse --verify origin/main)"
+            scan_range=main
           fi
-          git branch -f main "${base_ref}"
-          gitleaks detect --config .gitleaks.toml --redact --log-opts main --verbose
+          gitleaks detect --config .gitleaks.toml --redact --log-opts "${scan_range}" --verbose
 
       - name: ggshield secret scan
         id: gitguardian
@@ -312,8 +320,8 @@ jobs:
     container:
       image: docker.io/library/python:3.12-alpine
     steps:
-      - name: Install git
-        run: apk add --no-cache git
+      - name: Install git and Node for artifact upload
+        run: apk add --no-cache git nodejs
       - name: Checkout
         # Inline git: actions/checkout@v6 is copied into /var/run/act inside the
         # job container; /var/run -> /run makes Podman CopyToContainer fail with
