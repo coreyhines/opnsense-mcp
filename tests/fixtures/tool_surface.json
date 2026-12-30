@@ -3943,7 +3943,7 @@
     }
   },
   "shaper_statistics": {
-    "description": "Get traffic shaper runtime statistics with structured hints; optional baseline_id compares against a prior snapshot",
+    "description": "Get traffic shaper runtime statistics with structured hints; optional baseline_id compares against a prior snapshot. A pipe's running_scheduler is CAKE when the os-cake plugin says so and null when unknown: OPNsense does not report it, and template_scheduler is not it",
     "inputSchema": {
       "properties": {
         "baseline_id": {

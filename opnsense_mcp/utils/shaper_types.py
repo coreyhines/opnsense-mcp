@@ -71,10 +71,9 @@ DEFAULT_WAN_INTERFACES: frozenset[str] = frozenset({"wan"})
 AUDIT_CODES: dict[str, str] = {
     "PIPES_MISSING": "Download or upload pipe missing or disabled",
     "SCHEDULER_NOT_FQCODEL": "WAN pipe scheduler is not FQ-CoDel",
-    "SCHEDULER_DRIFT": "Config scheduler does not match runtime statistics scheduler",
     "PIPE_NOT_IN_RUNTIME": "Enabled pipe is configured but absent from runtime statistics",
     "STATISTICS_UNAVAILABLE": "Runtime statistics unreadable; config-vs-kernel checks skipped",
-    "IPV6_MISSING": "Missing paired IPv6 shaper rules for WAN in/out",
+    "IPV6_MISSING": "IPv4 is shaped but IPv6 is not, for WAN in/out",
     "BW_ISP_RATE": "Pipe bandwidth exceeds 85–95% of reference ISP rate",
     "BW_EXCEEDS_LINE_RATE": "Pipe bandwidth exceeds WAN interface physical line rate",
     "ECN_DISABLED": "ECN not enabled on FQ-CoDel pipe",
@@ -82,6 +81,11 @@ AUDIT_CODES: dict[str, str] = {
     "QUEUE_WRONG_PIPE": "Queue linked to unexpected or missing pipe",
     "RULE_TARGETS_PIPE": "Rule targets a pipe directly instead of a queue",
     "GLOBAL_DISABLED": "Global traffic shaper is disabled",
+    "CAKE_UNCHECKED": "CAKE could not be checked",
+    "CAKE_NOT_LIVE": "The running shaper does not match an enabled CAKE entry",
+    "CAKE_PIPE_MASKED": "CAKE entry on a pipe with a mask",
+    "CAKE_PIPE_DISABLED": "CAKE entry on a disabled pipe",
+    "CAKE_RULE_BYPASS": "Rule sends traffic past CAKE",
     "RULE_PKTS_ZERO": "Rule has zero packets while WAN traffic is expected",
 }
 

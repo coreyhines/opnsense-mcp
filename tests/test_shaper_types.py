@@ -217,12 +217,12 @@ def test_flat_shaper_rule_fields():
 def test_audit_finding_fields():
     finding = AuditFinding(
         severity="error",
-        code="SCHEDULER_DRIFT",
-        message="Config FQ-CoDel but FIFO active.",
+        code="PIPE_NOT_IN_RUNTIME",
+        message="The pipe is not loaded.",
     )
     assert finding.severity == "error"
-    assert finding.code == "SCHEDULER_DRIFT"
-    assert finding.message == "Config FQ-CoDel but FIFO active."
+    assert finding.code == "PIPE_NOT_IN_RUNTIME"
+    assert finding.message == "The pipe is not loaded."
 
 
 def test_audit_finding_severities():
@@ -314,10 +314,6 @@ def test_audit_codes_are_strings():
     for key, val in AUDIT_CODES.items():
         assert isinstance(key, str)
         assert isinstance(val, str)
-
-
-def test_audit_codes_has_scheduler_drift():
-    assert "SCHEDULER_DRIFT" in AUDIT_CODES
 
 
 def test_audit_codes_has_ipv6_missing():

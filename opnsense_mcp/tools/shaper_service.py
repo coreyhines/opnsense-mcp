@@ -10,9 +10,15 @@ from opnsense_mcp.tools.shaper_settings import (
     fetch_shaper_statistics,
     search_shaper_pipes,
 )
+from opnsense_mcp.utils.shaper_cake import (
+    CAKE_UNREADABLE,
+    cake_schedulers,
+    read_view,
+)
 from opnsense_mcp.utils.shaper_interpret import (
     format_statistics_summary,
     interpret_statistics,
+    label_schedulers,
     store_baseline,
 )
 from opnsense_mcp.utils.shaper_types import (
@@ -43,7 +49,9 @@ class ShaperStatisticsTool:
     name = "shaper_statistics"
     description = (
         "Get traffic shaper runtime statistics with structured hints; "
-        "optional baseline_id compares against a prior snapshot"
+        "optional baseline_id compares against a prior snapshot. A pipe's "
+        "running_scheduler is CAKE when the os-cake plugin says so and null when "
+        "unknown: OPNsense does not report it, and template_scheduler is not it"
     )
     input_schema: dict[str, Any] = {
         "type": "object",
@@ -85,6 +93,7 @@ class ShaperStatisticsTool:
                 baseline_id=compare_baseline_id,
             )
             store_baseline(new_baseline_id, statistics)
+            cake = await read_view(self.client, with_state=False)
         except Exception as exc:
             logger.exception("Failed to get shaper statistics")
             return make_tool_response(
@@ -93,7 +102,16 @@ class ShaperStatisticsTool:
                 summary=f"**Error:** Failed to get statistics — {exc}",
             )
 
+        cake_pipes = cake_schedulers(cake.status) if cake.status else {}
+        hints = list(interpretation.hints)
+        if cake.availability == CAKE_UNREADABLE:
+            hints.append(f"CAKE could not be checked: {cake.reason}")
         summary = format_statistics_summary(statistics, interpretation)
+        summary += (
+            f"\n\nPipes running CAKE: {', '.join(cake_pipes)}. "
+            if cake_pipes
+            else "\n\n"
+        ) + "The statistics do not say which other scheduler a pipe runs."
         if compare_baseline_id and interpretation.baseline_delta is not None:
             summary += (
                 f"\n\nCompared against baseline `{compare_baseline_id}` "
@@ -102,7 +120,8 @@ class ShaperStatisticsTool:
         summary += f"\n\nStored snapshot as baseline `{new_baseline_id}`."
 
         structured: dict[str, Any] = {
-            "statistics": statistics,
+            "statistics": label_schedulers(statistics, cake_pipes),
+            "cake_check": cake.availability,
             "verdict": interpretation.verdict,
             "rule_stats": interpretation.rule_stats,
             "baseline_delta": interpretation.baseline_delta,
@@ -113,7 +132,7 @@ class ShaperStatisticsTool:
             status=interpretation.verdict,
             structured=structured,
             summary=summary,
-            hints=interpretation.hints,
+            hints=hints,
             baseline_id=new_baseline_id,
         )
 

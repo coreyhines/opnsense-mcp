@@ -6,6 +6,8 @@ import json
 from copy import deepcopy
 from pathlib import Path
 
+import pytest
+
 from opnsense_mcp.utils.shaper_audit_rules import (
     explain_shaper_config,
     format_audit_summary,
@@ -36,37 +38,6 @@ def load_fixture_models() -> tuple[list, list, list, dict]:
 # ---------------------------------------------------------------------------
 # Fixture baseline audit
 # ---------------------------------------------------------------------------
-
-
-def test_run_audit_fixture_with_statistics_no_scheduler_drift():
-    pipes, queues, rules, statistics = load_fixture_models()
-    audit = run_audit(
-        pipes=pipes,
-        queues=queues,
-        rules=rules,
-        statistics=statistics,
-    )
-    drift = [f for f in audit.findings if f.code == "SCHEDULER_DRIFT"]
-    assert drift == []
-
-
-def test_run_audit_true_scheduler_drift_without_fqcodel_layout():
-    pipes, queues, rules, statistics = load_fixture_models()
-    stats_bad = deepcopy(statistics)
-    for item in stats_bad["items"]:
-        if item.get("type") == "pipe":
-            item.pop("flowset", None)
-            item.pop("pipe", None)
-            item.pop("id", None)
-    audit = run_audit(
-        pipes=pipes,
-        queues=queues,
-        rules=rules,
-        statistics=stats_bad,
-    )
-    assert audit.status == "critical"
-    drift = [f for f in audit.findings if f.code == "SCHEDULER_DRIFT"]
-    assert len(drift) == 2
 
 
 def _codes(audit: AuditResult, code: str) -> list:
@@ -124,21 +95,6 @@ def test_statistics_without_items_is_unavailable_not_absent() -> None:
     assert unavailable[0].severity == "info"
 
 
-def test_run_audit_fixture_ipv6_missing():
-    pipes, queues, rules, _ = load_fixture_models()
-    audit = run_audit(pipes=pipes, queues=queues, rules=rules)
-    ipv6 = [f for f in audit.findings if f.code == "IPV6_MISSING"]
-    assert len(ipv6) == 1
-    assert ipv6[0].severity == "warning"
-
-
-def test_run_audit_fixture_no_scheduler_drift_without_statistics():
-    pipes, queues, rules, _ = load_fixture_models()
-    audit = run_audit(pipes=pipes, queues=queues, rules=rules)
-    drift = [f for f in audit.findings if f.code == "SCHEDULER_DRIFT"]
-    assert drift == []
-
-
 def test_run_audit_fixture_pipes_present_no_pipes_missing():
     pipes, queues, rules, _ = load_fixture_models()
     audit = run_audit(pipes=pipes, queues=queues, rules=rules)
@@ -161,43 +117,24 @@ def test_run_audit_fixture_queues_linked_to_correct_pipes():
 
 
 # ---------------------------------------------------------------------------
-# Scheduler drift
+# The statistics do not show the running scheduler
 # ---------------------------------------------------------------------------
 
 
-def test_run_audit_scheduler_drift_uses_scheduler_matches():
+@pytest.mark.parametrize("sched_type", ["FIFO", "FQ_CODEL", "WF2Q+", ""])
+def test_the_template_scheduler_changes_nothing(sched_type: str) -> None:
+    """It said FIFO for every pipe of a real firewall, FQ-CoDel ones included."""
     pipes, queues, rules, statistics = load_fixture_models()
-    stats_bad = deepcopy(statistics)
-    for item in stats_bad["items"]:
-        if item.get("type") == "pipe":
-            item.pop("flowset", None)
-            item.pop("pipe", None)
-            item.pop("id", None)
-    audit = run_audit(
-        pipes=pipes,
-        queues=queues,
-        rules=rules,
-        statistics=stats_bad,
-    )
-    assert any(
-        "FIFO" in f.message or "fifo" in f.message.lower() for f in audit.findings
-    )
+    without = run_audit(pipes=pipes, queues=queues, rules=rules, statistics=statistics)
+    for item in statistics["items"]:
+        if item["type"] == "pipe":
+            item["scheduler"] = {"sched_type": sched_type}
+            # As dnctl prints it for pipe 10000: the template scheduler's number.
+            item["flowset"] = {"sched_nr": str(int(item["pipe"]) + 65536)}
+    audit = run_audit(pipes=pipes, queues=queues, rules=rules, statistics=statistics)
 
-
-def test_run_audit_no_drift_when_runtime_matches_config():
-    pipes, queues, rules, statistics = load_fixture_models()
-    stats_ok = deepcopy(statistics)
-    for item in stats_ok["items"]:
-        if item.get("type") == "pipe":
-            item["scheduler"] = {"sched_type": "FQ_CODEL"}
-    audit = run_audit(
-        pipes=pipes,
-        queues=queues,
-        rules=rules,
-        statistics=stats_ok,
-    )
-    drift = [f for f in audit.findings if f.code == "SCHEDULER_DRIFT"]
-    assert drift == []
+    assert audit == without
+    assert audit.findings == []
 
 
 # ---------------------------------------------------------------------------
@@ -205,29 +142,50 @@ def test_run_audit_no_drift_when_runtime_matches_config():
 # ---------------------------------------------------------------------------
 
 
-def test_run_audit_ipv6_present_when_paired_rules_added():
-    pipes, queues, rules, _ = load_fixture_models()
-    extra = [
-        normalize_rule(
-            {
-                **load("search_rules.json")["rows"][0],
-                "uuid": "v6-download",
-                "description": "Download Rule IPv6",
-                "proto": "ip6",
-            }
-        ),
-        normalize_rule(
-            {
-                **load("search_rules.json")["rows"][1],
-                "uuid": "v6-upload",
-                "description": "Upload Rule IPv6",
-                "proto": "ip6",
-            }
-        ),
+def _ipv6_missing(*changes: dict[str, str]) -> list:
+    """IPV6_MISSING findings with one WAN-in rule per entry of *changes*."""
+    pipes, queues, _rules, _ = load_fixture_models()
+    row = load("search_rules.json")["rows"][0]
+    rules = [
+        normalize_rule({**row, "uuid": f"rule-{i}", **change})
+        for i, change in enumerate(changes)
     ]
-    audit = run_audit(pipes=pipes, queues=queues, rules=rules + extra)
-    ipv6 = [f for f in audit.findings if f.code == "IPV6_MISSING"]
-    assert ipv6 == []
+    return _codes(run_audit(pipes=pipes, queues=queues, rules=rules), "IPV6_MISSING")
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [{"proto": "ip"}],
+        [{"proto": "ip4"}, {"proto": "ip"}],
+        [{"proto": "ip4"}, {"proto": "ip", "direction": ""}],
+        [{"proto": "ip4"}, {"proto": "ip6"}],
+        [{"proto": "ip", "source": "192.0.2.0/24", "source_not": "1"}],
+        [{"proto": "ip", "source": "192.0.2.0/24,2001:db8::/32"}],
+        [{"proto": "ip4", "enabled": "0"}],
+    ],
+)
+def test_ipv6_is_covered(changes: list[dict[str, str]]) -> None:
+    """`ip` matches both families in ipfw, so it needs no ip6 rule beside it."""
+    assert _ipv6_missing(*changes) == []
+
+
+@pytest.mark.parametrize(
+    "changes",
+    [
+        [{"proto": "ip4"}],
+        [{"proto": "ip4", "direction": ""}],
+        [{"proto": "ip4"}, {"proto": "ip", "enabled": "0"}],
+        [{"proto": "ip4"}, {"proto": "ip", "direction": "out"}],
+        [{"proto": "ip4"}, {"proto": "ip", "target": "another-queue"}],
+        [{"proto": "ip4"}, {"proto": "ip6", "direction": "out"}],
+        [{"proto": "ip", "source": "192.0.2.0/24"}],
+        [{"proto": "ip4"}, {"proto": "ip", "destination": "192.0.2.1"}],
+    ],
+)
+def test_ipv6_is_missing(changes: list[dict[str, str]]) -> None:
+    found = _ipv6_missing(*changes)
+    assert [f.severity for f in found] == ["warning"]
 
 
 # ---------------------------------------------------------------------------
@@ -353,15 +311,15 @@ def test_run_audit_pipes_missing_when_disabled():
 
 
 def test_run_audit_score_deductions():
-    pipes, queues, rules, statistics = load_fixture_models()
+    pipes, queues, rules, _ = load_fixture_models()
     audit = run_audit(
         pipes=pipes,
         queues=queues,
         rules=rules,
-        statistics=statistics,
+        statistics={"status": "ok", "items": []},
     )
-    assert audit.score < 100
-    assert audit.score >= 0
+    # Two enabled pipes missing from the runtime, 15 points each.
+    assert audit.score == 70
 
 
 def test_run_audit_score_floor_zero():
@@ -393,7 +351,7 @@ def test_run_audit_score_floor_zero():
         wan_line_rate_mbit=100.0,
     )
     assert audit.score >= 0
-    assert len(audit.findings) >= 3
+    assert len(audit.findings) >= 2
 
 
 def test_run_audit_status_error_without_drift():
@@ -415,21 +373,15 @@ def test_run_audit_status_error_without_drift():
 
 def test_format_audit_summary_returns_markdown():
     pipes, queues, rules, statistics = load_fixture_models()
-    stats_bad = deepcopy(statistics)
-    for item in stats_bad["items"]:
-        if item.get("type") == "pipe":
-            item.pop("flowset", None)
-            item.pop("pipe", None)
-            item.pop("id", None)
     audit = run_audit(
         pipes=pipes,
         queues=queues,
         rules=rules,
-        statistics=stats_bad,
+        statistics={**statistics, "items": []},
     )
     summary = format_audit_summary(audit)
     assert "**Traffic Shaper Audit**" in summary
-    assert "SCHEDULER_DRIFT" in summary
+    assert "PIPE_NOT_IN_RUNTIME" in summary
     assert "| Severity |" in summary
 
 
@@ -444,26 +396,3 @@ def test_explain_shaper_config_returns_plain_language():
     text = explain_shaper_config(pipes=pipes, queues=queues, rules=rules)
     assert "download" in text.lower() or "upload" in text.lower()
     assert len(text) > 50
-
-
-def test_explain_shaper_config_mentions_audit_critical():
-    pipes, queues, rules, statistics = load_fixture_models()
-    stats_bad = deepcopy(statistics)
-    for item in stats_bad["items"]:
-        if item.get("type") == "pipe":
-            item.pop("flowset", None)
-            item.pop("pipe", None)
-            item.pop("id", None)
-    audit = run_audit(
-        pipes=pipes,
-        queues=queues,
-        rules=rules,
-        statistics=stats_bad,
-    )
-    text = explain_shaper_config(
-        pipes=pipes,
-        queues=queues,
-        rules=rules,
-        audit=audit,
-    )
-    assert "scheduler" in text.lower() or "configuration" in text.lower()

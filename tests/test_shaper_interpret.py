@@ -2,16 +2,16 @@
 
 from __future__ import annotations
 
+import copy
+
 import pytest
 
 from opnsense_mcp.utils.shaper_interpret import (
-    RUNTIME_SCHEDULER_ALIASES,
     clear_baselines,
     format_statistics_summary,
-    fqcodel_statistics_layout_ok,
     get_baseline,
     interpret_statistics,
-    scheduler_matches,
+    label_schedulers,
     store_baseline,
 )
 from opnsense_mcp.utils.shaper_types import InterpretationResult
@@ -20,8 +20,8 @@ from opnsense_mcp.utils.shaper_types import InterpretationResult
 # Shared fixture data
 # ---------------------------------------------------------------------------
 
-# Phase 0 spike: config fq_codel, runtime inner FIFO with expected FQ-CoDel layout
-STATS_DRIFT = {
+# Two FQ-CoDel pipes, for which OPNsense reports the template flowset's FIFO
+STATS_TEMPLATE_FIFO = {
     "status": "ok",
     "items": [
         {
@@ -63,36 +63,13 @@ STATS_DRIFT = {
     ],
 }
 
-# True drift: config fq_codel but runtime FIFO without FQ-CoDel flowset layout
-STATS_TRUE_DRIFT = {
-    "status": "ok",
-    "items": [
-        {
-            "type": "pipe",
-            "uuid": "e93038e5-1234",
-            "description": "Download pipe",
-            "bw": "1776 Mbit/s",
-            "scheduler": {"sched_type": "FIFO"},
-        },
-        {
-            "type": "rule",
-            "rule_uuid": "690c995b-abc",
-            "description": "Download Rule",
-            "pkts": 3200000,
-            "bytes": 2500000000,
-            "accessed": "2026-06-20",
-        },
-    ],
-}
-
-# Config pipes with fq_codel — matches STATS_DRIFT pipes by uuid
+# Config pipes with fq_codel — matches STATS_TEMPLATE_FIFO pipes by uuid
 PIPES_FQ_CODEL = [
     {"uuid": "e93038e5-1234", "scheduler": "fq_codel", "description": "Download pipe"},
     {"uuid": "f9b19d27-5678", "scheduler": "fq_codel", "description": "Upload pipe"},
 ]
 
-# No drift: runtime FQ_CODEL matches config fq_codel
-STATS_NO_DRIFT = {
+STATS_ONE_PIPE = {
     "status": "ok",
     "items": [
         {
@@ -256,126 +233,40 @@ def reset_baselines():
 
 
 # ---------------------------------------------------------------------------
-# RUNTIME_SCHEDULER_ALIASES
+# The scheduler block is the template's, not the running scheduler
 # ---------------------------------------------------------------------------
 
 
-def test_runtime_scheduler_aliases_contains_fq_codel():
-    assert "fq_codel" in RUNTIME_SCHEDULER_ALIASES
+@pytest.mark.parametrize("sched_type", ["FIFO", "FQ_CODEL", ""])
+def test_the_template_scheduler_gives_no_hint(sched_type: str) -> None:
+    """It says FIFO on an FQ-CoDel pipe too, so no verdict may rest on it."""
+    stats = copy.deepcopy(STATS_TEMPLATE_FIFO)
+    for item in stats["items"]:
+        if item["type"] == "pipe":
+            item["scheduler"] = {"sched_type": sched_type}
+            item.pop("flowset")
+    result = interpret_statistics(stats, pipes=PIPES_ECN_ON)
+
+    assert result.hints == []
+    assert result.verdict == "success"
 
 
-def test_runtime_scheduler_aliases_contains_fifo():
-    assert "fifo" in RUNTIME_SCHEDULER_ALIASES
+def test_label_schedulers_renames_the_template_and_marks_cake() -> None:
+    before = copy.deepcopy(STATS_TEMPLATE_FIFO)
+    labelled = label_schedulers(STATS_TEMPLATE_FIFO, {"10001"})
+
+    assert before == STATS_TEMPLATE_FIFO, "the baseline shares this object"
+    pipes = [i for i in labelled["items"] if i["type"] == "pipe"]
+    assert [p["running_scheduler"] for p in pipes] == [None, "CAKE"]
+    for pipe in pipes:
+        assert "scheduler" not in pipe
+        assert pipe["template_scheduler"] == {"sched_type": "FIFO"}
+    assert labelled["items"][2:] == STATS_TEMPLATE_FIFO["items"][2:]
 
 
-def test_runtime_scheduler_aliases_values_are_strings():
-    for key, val in RUNTIME_SCHEDULER_ALIASES.items():
-        assert isinstance(key, str), f"key {key!r} not str"
-        assert isinstance(val, str), f"value {val!r} for key {key!r} not str"
-
-
-# ---------------------------------------------------------------------------
-# scheduler_matches
-# ---------------------------------------------------------------------------
-
-
-def test_scheduler_matches_fq_codel_fifo_is_drift():
-    # The critical finding from Phase 0: config fq_codel vs runtime FIFO
-    assert scheduler_matches("fq_codel", "FIFO") is False
-
-
-def test_scheduler_matches_fq_codel_fq_codel_no_drift():
-    assert scheduler_matches("fq_codel", "FQ_CODEL") is True
-
-
-def test_scheduler_matches_fifo_fifo_no_drift():
-    assert scheduler_matches("fifo", "FIFO") is True
-
-
-def test_scheduler_matches_case_insensitive_config():
-    # Runtime strings are uppercase in OPNsense stats; config keys lowercase
-    assert scheduler_matches("fq_codel", "fq_codel") is True
-
-
-def test_scheduler_matches_empty_config_returns_false():
-    assert scheduler_matches("", "FIFO") is False
-
-
-def test_scheduler_matches_empty_runtime_returns_false():
-    assert scheduler_matches("fifo", "") is False
-
-
-# ---------------------------------------------------------------------------
-# interpret_statistics — scheduler drift (critical)
-# ---------------------------------------------------------------------------
-
-
-def test_interpret_statistics_drift_verdict_is_critical():
-    result = interpret_statistics(STATS_TRUE_DRIFT, pipes=PIPES_FQ_CODEL)
-    assert result.verdict == "critical"
-
-
-def test_interpret_statistics_fqcodel_layout_not_drift():
-    result = interpret_statistics(STATS_DRIFT, pipes=PIPES_FQ_CODEL)
-    drift_hints = [h for h in result.hints if "SCHEDULER_DRIFT" in h]
-    assert drift_hints == []
-    assert result.verdict != "critical"
-
-
-def test_fqcodel_statistics_layout_ok_matches_pipe_number():
-    pipe = STATS_DRIFT["items"][0]
-    assert fqcodel_statistics_layout_ok(pipe, "fq_codel") is True
-    assert fqcodel_statistics_layout_ok(pipe, "fifo") is False
-
-
-def test_interpret_statistics_drift_hint_references_scheduler_drift():
-    result = interpret_statistics(STATS_TRUE_DRIFT, pipes=PIPES_FQ_CODEL)
-    drift_hints = [
-        h for h in result.hints if "drift" in h.lower() or "SCHEDULER_DRIFT" in h
-    ]
-    assert len(drift_hints) >= 1
-
-
-def test_interpret_statistics_drift_hint_names_a_pipe():
-    result = interpret_statistics(STATS_TRUE_DRIFT, pipes=PIPES_FQ_CODEL)
-    pipe_hints = [
-        h
-        for h in result.hints
-        if "Download pipe" in h or "Upload pipe" in h or "pipe" in h.lower()
-    ]
-    assert len(pipe_hints) >= 1
-
-
-def test_interpret_statistics_no_drift_no_critical_verdict():
-    pipes_matching = [
-        {
-            "uuid": "e93038e5-1234",
-            "scheduler": "fq_codel",
-            "description": "Download pipe",
-        },
-    ]
-    result = interpret_statistics(STATS_NO_DRIFT, pipes=pipes_matching)
-    assert result.verdict != "critical"
-
-
-def test_interpret_statistics_no_drift_no_drift_hints():
-    pipes_matching = [
-        {
-            "uuid": "e93038e5-1234",
-            "scheduler": "fq_codel",
-            "description": "Download pipe",
-        },
-    ]
-    result = interpret_statistics(STATS_NO_DRIFT, pipes=pipes_matching)
-    drift_hints = [h for h in result.hints if "drift" in h.lower()]
-    assert drift_hints == []
-
-
-def test_interpret_statistics_no_pipes_arg_skips_drift_check():
-    # Without config pipes we cannot detect drift — no critical hint
-    result = interpret_statistics(STATS_DRIFT)
-    drift_hints = [h for h in result.hints if "drift" in h.lower()]
-    assert drift_hints == []
+@pytest.mark.parametrize("answer", [{"status": "failed"}, [], {"items": None}])
+def test_label_schedulers_passes_an_answer_without_items(answer: object) -> None:
+    assert label_schedulers(answer, set()) == answer  # type: ignore[arg-type]
 
 
 # ---------------------------------------------------------------------------
@@ -399,7 +290,7 @@ def test_interpret_statistics_zero_pkts_hint_present():
 
 
 def test_interpret_statistics_nonzero_pkts_no_zero_hint():
-    result = interpret_statistics(STATS_DRIFT)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO)
     zero_hints = [h for h in result.hints if "zero" in h.lower() and "pkt" in h.lower()]
     assert zero_hints == []
 
@@ -455,11 +346,6 @@ def test_interpret_statistics_ecn_runtime_off_hint():
     assert result.verdict == "warning"
 
 
-def test_interpret_statistics_ecn_ineffective_on_drift():
-    result = interpret_statistics(STATS_TRUE_DRIFT, pipes=PIPES_ECN_ON)
-    assert any("[ECN_INEFFECTIVE]" in h for h in result.hints)
-
-
 def test_interpret_statistics_bw_mismatch_hint():
     result = interpret_statistics(STATS_BW_MISMATCH, pipes=PIPES_ECN_ON)
     assert any("[PIPE_BW_MISMATCH]" in h for h in result.hints)
@@ -483,18 +369,18 @@ def test_interpret_statistics_returns_interpretation_result():
 
 
 def test_interpret_statistics_rule_stats_populated():
-    result = interpret_statistics(STATS_DRIFT)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO)
     assert isinstance(result.rule_stats, dict)
     assert len(result.rule_stats) >= 1
 
 
 def test_interpret_statistics_rule_stats_keyed_by_uuid():
-    result = interpret_statistics(STATS_DRIFT)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO)
     assert "690c995b-abc" in result.rule_stats or "5122c31a-def" in result.rule_stats
 
 
 def test_interpret_statistics_rule_stats_has_pkts_and_bytes():
-    result = interpret_statistics(STATS_DRIFT)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO)
     for stats in result.rule_stats.values():
         assert "pkts" in stats
         assert "bytes" in stats
@@ -506,9 +392,9 @@ def test_interpret_statistics_rule_stats_has_pkts_and_bytes():
 
 
 def test_store_and_get_baseline_roundtrip():
-    store_baseline("base-001", STATS_DRIFT)
+    store_baseline("base-001", STATS_TEMPLATE_FIFO)
     retrieved = get_baseline("base-001")
-    assert retrieved == STATS_DRIFT
+    assert retrieved == STATS_TEMPLATE_FIFO
 
 
 def test_get_baseline_missing_key_returns_none():
@@ -516,15 +402,15 @@ def test_get_baseline_missing_key_returns_none():
 
 
 def test_clear_baselines_removes_stored_entries():
-    store_baseline("base-a", STATS_DRIFT)
-    store_baseline("base-b", STATS_NO_DRIFT)
+    store_baseline("base-a", STATS_TEMPLATE_FIFO)
+    store_baseline("base-b", STATS_ONE_PIPE)
     clear_baselines()
     assert get_baseline("base-a") is None
     assert get_baseline("base-b") is None
 
 
 def test_store_baseline_overwrites_existing_key():
-    store_baseline("base-x", STATS_DRIFT)
+    store_baseline("base-x", STATS_TEMPLATE_FIFO)
     store_baseline("base-x", STATS_HEALTHY)
     assert get_baseline("base-x") == STATS_HEALTHY
 
@@ -535,18 +421,20 @@ def test_store_baseline_overwrites_existing_key():
 
 
 def test_interpret_statistics_no_baseline_delta_is_none():
-    result = interpret_statistics(STATS_DRIFT)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO)
     assert result.baseline_delta is None
 
 
 def test_interpret_statistics_missing_baseline_id_returns_none_delta():
-    result = interpret_statistics(STATS_DRIFT, baseline_id="nonexistent-baseline")
+    result = interpret_statistics(
+        STATS_TEMPLATE_FIFO, baseline_id="nonexistent-baseline"
+    )
     assert result.baseline_delta is None
 
 
 def test_interpret_statistics_with_baseline_delta_not_none():
-    store_baseline("base-001", STATS_DRIFT)
-    result = interpret_statistics(STATS_DRIFT, baseline_id="base-001")
+    store_baseline("base-001", STATS_TEMPLATE_FIFO)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO, baseline_id="base-001")
     assert result.baseline_delta is not None
 
 
@@ -625,37 +513,26 @@ def test_interpret_statistics_baseline_missing_rule_skips_delta():
 
 
 def test_format_statistics_summary_returns_str():
-    result = interpret_statistics(STATS_DRIFT, pipes=PIPES_FQ_CODEL)
-    summary = format_statistics_summary(STATS_DRIFT, result)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO, pipes=PIPES_FQ_CODEL)
+    summary = format_statistics_summary(STATS_TEMPLATE_FIFO, result)
     assert isinstance(summary, str)
 
 
 def test_format_statistics_summary_non_empty():
-    result = interpret_statistics(STATS_DRIFT, pipes=PIPES_FQ_CODEL)
-    summary = format_statistics_summary(STATS_DRIFT, result)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO, pipes=PIPES_FQ_CODEL)
+    summary = format_statistics_summary(STATS_TEMPLATE_FIFO, result)
     assert len(summary.strip()) > 0
 
 
-def test_format_statistics_summary_mentions_scheduler_drift():
-    result = interpret_statistics(STATS_TRUE_DRIFT, pipes=PIPES_FQ_CODEL)
-    summary = format_statistics_summary(STATS_DRIFT, result)
-    assert (
-        "drift" in summary.lower()
-        or "FIFO" in summary
-        or "scheduler" in summary.lower()
-    )
-
-
 def test_format_statistics_summary_includes_rule_info():
-    result = interpret_statistics(STATS_DRIFT, pipes=PIPES_FQ_CODEL)
-    summary = format_statistics_summary(STATS_DRIFT, result)
+    result = interpret_statistics(STATS_TEMPLATE_FIFO, pipes=PIPES_FQ_CODEL)
+    summary = format_statistics_summary(STATS_TEMPLATE_FIFO, result)
     # Must mention at least one rule or packet count
     assert "Rule" in summary or "pkts" in summary.lower() or "3200000" in summary
 
 
-def test_format_statistics_summary_healthy_no_drift_mention():
+def test_format_statistics_summary_healthy_has_no_findings():
     result = interpret_statistics(STATS_HEALTHY)
     summary = format_statistics_summary(STATS_HEALTHY, result)
     assert isinstance(summary, str)
-    # No drift hints — summary should not say "drift"
-    assert "drift" not in summary.lower()
+    assert "Findings" not in summary
