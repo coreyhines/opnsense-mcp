@@ -49,7 +49,11 @@ from opnsense_mcp.tools.shaper_rules import (
     SetShaperRuleTool,
     ToggleShaperRuleTool,
 )
-from opnsense_mcp.tools.shaper_service import ApplyShaperTool, ShaperStatisticsTool
+from opnsense_mcp.tools.shaper_service import (
+    ApplyShaperTool,
+    FlushReloadShaperTool,
+    ShaperStatisticsTool,
+)
 from opnsense_mcp.tools.shaper_settings import GetShaperSettingsTool
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
 from opnsense_mcp.utils.env import load_opnsense_env
@@ -69,6 +73,7 @@ SHAPER_TOOL_CLASSES: tuple[type, ...] = (
     DeleteShaperQueueTool,
     DeleteShaperRuleTool,
     ExplainShaperConfigTool,
+    FlushReloadShaperTool,
     GetShaperPipeTool,
     GetShaperQueueTool,
     GetShaperRuleTool,

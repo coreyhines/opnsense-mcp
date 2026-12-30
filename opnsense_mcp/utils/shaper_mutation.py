@@ -364,8 +364,10 @@ async def apply_snapshot_restore(
     return results, resource_updates
 
 
-async def reconfigure_shaper(client: ClientT) -> dict[str, Any]:
-    """POST service/reconfigure, raising :class:`ApplyError` unless it applied.
+async def reconfigure_shaper(
+    client: ClientT, endpoint: str = "/trafficshaper/service/reconfigure"
+) -> dict[str, Any]:
+    """POST a shaper service endpoint, raising :class:`ApplyError` unless it applied.
 
     The raw POST returned whatever document arrived at HTTP 200 and left it
     to the callers to read, and a configd refusal has exactly that shape, so
@@ -377,12 +379,11 @@ async def reconfigure_shaper(client: ClientT) -> dict[str, Any]:
     """
     if not client:
         raise RuntimeError("No client available")
-    result = await run_apply(client, "/trafficshaper/service/reconfigure")
+    result = await run_apply(client, endpoint)
     ok, detail = shaper_api_result_ok(result)
     if not ok:
         raise ApplyError(
-            "/trafficshaper/service/reconfigure answered "
-            f"{detail or result!r} rather than success"
+            f"{endpoint} answered {detail or result!r} rather than success"
         )
     return result
 

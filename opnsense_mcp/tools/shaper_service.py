@@ -15,8 +15,17 @@ from opnsense_mcp.utils.shaper_interpret import (
     interpret_statistics,
     store_baseline,
 )
-from opnsense_mcp.utils.shaper_types import TOOL_STATUS_ERROR, make_tool_response
-from opnsense_mcp.utils.shaper_write_helpers import shaper_api_result_ok
+from opnsense_mcp.utils.shaper_types import (
+    TOOL_STATUS_CONFIRMATION_REQUIRED,
+    TOOL_STATUS_ERROR,
+    TOOL_STATUS_SUCCESS,
+    make_tool_response,
+)
+from opnsense_mcp.utils.shaper_write_helpers import (
+    issue_delete_confirm_token,
+    shaper_api_result_ok,
+    validate_delete_confirm_token,
+)
 
 if TYPE_CHECKING:
     from opnsense_mcp.utils.api import OPNsenseClient
@@ -124,7 +133,6 @@ class ApplyShaperTool:
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         from opnsense_mcp.utils.shaper_mutation import reconfigure_shaper
-        from opnsense_mcp.utils.shaper_types import TOOL_STATUS_SUCCESS
 
         _ = params
         if not self.client:
@@ -158,4 +166,78 @@ class ApplyShaperTool:
             status=TOOL_STATUS_SUCCESS,
             structured={"reconfigure_result": result, "applied": True},
             summary="**Traffic shaper reconfigure** completed.",
+        )
+
+
+class FlushReloadShaperTool:
+    """Flush every ipfw rule, then reload the shaper and ipfw."""
+
+    name = "flushreload_shaper"
+    description = (
+        "Flush all ipfw rules and reload the traffic shaper as last applied. "
+        "Interrupts shaping briefly: traffic is unshaped until the reload "
+        "ends. Staged changes need action='apply' instead. Requires a confirm "
+        "token from a prior call"
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {"confirm": {"type": "string"}},
+        "required": [],
+    }
+
+    def __init__(self, client: ClientT) -> None:
+        """Initialize with an OPNsense API client."""
+        self.client = client
+
+    async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Issue a token, or flush and reload when given a valid one.
+
+        The controller runs three commands and answers with the output of the
+        last only, so success says nothing about the first two. Unlike
+        reconfigure it does not regenerate the config from the settings.
+        """
+        # Imported here, as in ApplyShaperTool: shaper_mutation imports the tools.
+        from opnsense_mcp.utils.shaper_mutation import reconfigure_shaper
+
+        params = params or {}
+        if not self.client:
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={"error": "No client", "applied": False},
+                summary="**Error:** No client.",
+            )
+        confirm = str(params.get("confirm") or "")
+        if not validate_delete_confirm_token("flushreload", "", confirm):
+            token = issue_delete_confirm_token("flushreload", "")["token"]
+            return make_tool_response(
+                status=TOOL_STATUS_CONFIRMATION_REQUIRED,
+                structured={"confirm_token": token, "applied": False},
+                summary=(
+                    "**Confirmation required.** This flushes every ipfw rule and "
+                    "reloads the shaper, which interrupts shaping briefly. Call "
+                    f"again with `confirm` = `{token}`."
+                ),
+            )
+        try:
+            result = await reconfigure_shaper(
+                self.client, "/trafficshaper/service/flushreload"
+            )
+        except Exception as exc:
+            logger.exception("Failed to flush and reload the shaper")
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={"error": str(exc), "applied": False},
+                summary=(
+                    f"**Error:** Flush and reload did not report success: {exc}. "
+                    "The flush may have run, so check shaper(action='statistics')."
+                ),
+            )
+        return make_tool_response(
+            status=TOOL_STATUS_SUCCESS,
+            structured={"flushreload_result": result, "applied": True},
+            summary="**Traffic shaper flush and reload** completed.",
+            hints=[
+                "OPNsense reports only the last of the three steps (ipfw "
+                "reload). shaper(action='statistics') shows what is loaded."
+            ],
         )

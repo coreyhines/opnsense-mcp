@@ -592,6 +592,18 @@
       "type": "object"
     }
   },
+  "flushreload_shaper": {
+    "description": "Flush all ipfw rules and reload the traffic shaper as last applied. Interrupts shaping briefly: traffic is unshaped until the reload ends. Staged changes need action='apply' instead. Requires a confirm token from a prior call",
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
   "fw_ping": {
     "description": "Ping a target from the firewall itself, which is the path that matters when checking a gateway or transit",
     "inputSchema": {

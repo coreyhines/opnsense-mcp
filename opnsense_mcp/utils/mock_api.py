@@ -209,6 +209,8 @@ class MockOPNsenseClient:
         # POST /trafficshaper/service/reconfigure
         if "/trafficshaper/service/reconfigure" in endpoint:
             return {"status": "ok"}
+        if "/trafficshaper/service/flushreload" in endpoint:
+            return {"status": "OK"}
 
         # Route to per-resource handlers
         if "/trafficshaper/settings/" in endpoint:

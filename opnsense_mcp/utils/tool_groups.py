@@ -25,7 +25,7 @@ The floor is lower than it should be for a reason worth knowing: MCP gives
 every tool a complete schema with no cross-tool reference, so `apply` is stored
 13 times no matter how canonical its definition is.
 
-Result: 129 operations behind 15 names.
+Result: 130 operations behind 15 names.
 """
 
 from __future__ import annotations
@@ -221,6 +221,7 @@ GROUPS: dict[str, tuple[str, dict[str, str]]] = {
             "delete_rule": "delete_shaper_rule",
             "settings": "get_shaper_settings",
             "apply": "apply_shaper",
+            "flushreload": "flushreload_shaper",
             "apply_preset": "apply_shaper_preset",
             "restore_snapshot": "restore_shaper_snapshot",
             "audit": "audit_shaper_config",
