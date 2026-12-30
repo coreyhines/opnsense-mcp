@@ -362,6 +362,15 @@ class CakeFirewall:
             }
         }
 
+    def _validate(self, uuid: str, post: dict[str, str]) -> dict[str, str]:
+        """Cake.xml's checks on the pipe an entry names."""
+        pipe = post.get("pipe", self.entries.get(uuid, {}).get("pipe", ""))
+        if pipe not in self.pipes:
+            return {"pipe.pipe": "Related pipe not found."}
+        if any(u != uuid and e["pipe"] == pipe for u, e in self.entries.items()):
+            return {"pipe.pipe": "This pipe already uses CAKE."}
+        return {}
+
     def answer(self, method: str, endpoint: str, body: Any) -> Any:
         """The HTTP 200 body for one request, changing state as PHP would."""
         body = copy.deepcopy(body)
@@ -374,6 +383,10 @@ class CakeFirewall:
                 for u, p in self.pipes.items()
             ]
             return {"total": len(rows), "rowCount": len(rows), "rows": rows}
+        for kind in ("queues", "rules"):
+            if endpoint == f"/trafficshaper/settings/search_{kind}":
+                rows = [{"uuid": u, **row} for u, row in getattr(self, kind).items()]
+                return {"total": len(rows), "rowCount": len(rows), "rows": rows}
         if endpoint == "/cake/settings/get":
             return self._cake_settings()
         if endpoint == "/cake/service/status":
@@ -386,10 +399,14 @@ class CakeFirewall:
         if endpoint == "/cake/settings/set":
             self.general.update(body["cake"]["general"])
             return {"result": "saved"}
+        head, _, uuid = endpoint.rpartition("/")
+        if uuid == "add_pipe" or head == "/cake/settings/set_pipe":
+            refused = self._validate(uuid, body["pipe"])
+            if refused:
+                return {"result": "failed", "validations": refused}
         if endpoint == "/cake/settings/add_pipe":
             self.entries[NEW_ENTRY] = {**ENTRY_DEFAULTS, **body["pipe"]}
             return {"result": "saved", "uuid": NEW_ENTRY}
-        head, _, uuid = endpoint.rpartition("/")
         if head == "/cake/settings/set_pipe":
             # setBase is an upsert: an unknown uuid becomes a new entry.
             row = self.entries.setdefault(uuid, dict(ENTRY_DEFAULTS))

@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from opnsense_mcp.utils.shaper_snapshot_store import snapshot_notes
+
 # ---------------------------------------------------------------------------
 # Status constants
 # ---------------------------------------------------------------------------
@@ -169,6 +171,7 @@ class ShaperToolResponse(TypedDict, total=False):
     summary: str
     hints: list[str]
     snapshot_id: str
+    snapshot_persisted: bool
     baseline_id: str
 
 
@@ -197,6 +200,12 @@ def make_tool_response(
     }
     if snapshot_id is not None:
         resp["snapshot_id"] = snapshot_id
+        # Here rather than in each tool, so no answer hands out an id without
+        # saying that it will not survive a restart.
+        persisted, notes = snapshot_notes(snapshot_id)
+        if persisted is not None:
+            resp["snapshot_persisted"] = persisted
+            resp["hints"] = [*resp["hints"], *notes]
     if baseline_id is not None:
         resp["baseline_id"] = baseline_id
     return resp

@@ -215,7 +215,8 @@ class FakeFirewall:
                 for uuid, node in self.nodes[kind].items()
             ]
             size, current = kwargs["json"]["rowCount"], kwargs["json"]["current"]
-            page = rows[size * (current - 1) :][:size]
+            # UIModelGrid: a negative size is every row.
+            page = rows if size < 0 else rows[size * (current - 1) :][:size]
             return {
                 "rows": page,
                 "rowCount": len(page),
