@@ -23,11 +23,7 @@
           "fifo": {"selected": 0, "value": "FIFO"},
           "fq_pie": {"selected": 0, "value": "FQ-PIE"},
           "qfq": {"selected": 0, "value": "QFQ"},
-          "rr": {"selected": 0, "value": "RR"},
-          "drr": {"selected": 0, "value": "DRR"},
-          "wfq": {"selected": 0, "value": "WFQ"},
-          "codel": {"selected": 0, "value": "CoDel"},
-          "pie": {"selected": 0, "value": "PIE"}
+          "rr": {"selected": 0, "value": "RR"}
         },
         "codel_enable": "0",
         "codel_target": "",
@@ -60,11 +56,7 @@
           "fifo": {"selected": 0, "value": "FIFO"},
           "fq_pie": {"selected": 0, "value": "FQ-PIE"},
           "qfq": {"selected": 0, "value": "QFQ"},
-          "rr": {"selected": 0, "value": "RR"},
-          "drr": {"selected": 0, "value": "DRR"},
-          "wfq": {"selected": 0, "value": "WFQ"},
-          "codel": {"selected": 0, "value": "CoDel"},
-          "pie": {"selected": 0, "value": "PIE"}
+          "rr": {"selected": 0, "value": "RR"}
         },
         "codel_enable": "0",
         "codel_target": "",

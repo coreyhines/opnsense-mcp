@@ -23,11 +23,13 @@ from opnsense_mcp.utils.shaper_serialize import (
     serialize_pipe_api_post,
 )
 from opnsense_mcp.utils.shaper_types import (
+    PIPE_SCHEDULERS,
     TOOL_STATUS_CONFIRMATION_REQUIRED,
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
     TOOL_STATUS_WARNING,
     FlatShaperPipe,
+    is_valid_scheduler,
     make_tool_response,
 )
 from opnsense_mcp.utils.shaper_write_helpers import (
@@ -62,6 +64,27 @@ def _failed_write_response(
         structured={"error": msg, "api_result": result, "applied": False},
         summary=f"**Error:** Failed to {action} — {msg}",
         snapshot_id=snapshot_id,
+    )
+
+
+_SCHEDULER_SCHEMA: dict[str, Any] = {
+    "type": "string",
+    "enum": sorted(PIPE_SCHEDULERS),
+    "description": "Blank is Weighted Fair Queueing; rr is Deficit Round Robin",
+}
+
+
+def _refused_scheduler_response(params: dict[str, Any]) -> dict[str, Any] | None:
+    """Return an error envelope when the caller names a scheduler that does not exist."""
+    scheduler = params.get("scheduler")
+    if scheduler is None or is_valid_scheduler(str(scheduler)):
+        return None
+    valid = ", ".join(name or "blank" for name in sorted(PIPE_SCHEDULERS))
+    msg = f"unknown scheduler {scheduler!r}; valid: {valid}"
+    return make_tool_response(
+        status=TOOL_STATUS_ERROR,
+        structured={"error": msg, "scheduler": scheduler, "applied": False},
+        summary=f"**Error:** {msg}.",
     )
 
 
@@ -287,12 +310,14 @@ class GetShaperPipeTool:
 
 def _flat_pipe_from_params(params: dict[str, Any], *, uuid: str = "") -> FlatShaperPipe:
     """Build a flat pipe record from MCP tool parameters."""
+    # Blank is a scheduler of its own, so only an omitted one takes the default.
+    scheduler = params.get("scheduler")
     flat: FlatShaperPipe = {
         "description": str(params.get("description") or ""),
         "enabled": bool(params.get("enabled", True)),
         "bandwidth": int(params.get("bandwidth") or 0),
         "bandwidth_metric": str(params.get("bandwidth_metric") or "Mbit"),
-        "scheduler": str(params.get("scheduler") or "fq_codel"),
+        "scheduler": "fq_codel" if scheduler is None else str(scheduler),
         "mask": str(params.get("mask") or "none"),
         "codel_enable": bool(params.get("codel_enable", False)),
         "codel_ecn_enable": bool(params.get("codel_ecn_enable", True)),
@@ -323,7 +348,7 @@ class AddShaperPipeTool:
             "description": {"type": "string"},
             "bandwidth": {"type": "integer"},
             "bandwidth_metric": {"type": "string", "default": "Mbit"},
-            "scheduler": {"type": "string", "default": "fq_codel"},
+            "scheduler": {**_SCHEDULER_SCHEMA, "default": "fq_codel"},
             "enabled": {"type": "boolean", "default": True},
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
@@ -343,6 +368,9 @@ class AddShaperPipeTool:
                 structured={"error": "No client available"},
                 summary="**Error:** No OPNsense client configured.",
             )
+        refused = _refused_scheduler_response(params)
+        if refused is not None:
+            return refused
         apply = bool(params.get("apply", True))
         flat = _flat_pipe_from_params(params)
         hints = collect_pipe_bandwidth_hints(flat, params)
@@ -402,7 +430,7 @@ class SetShaperPipeTool:
             "description": {"type": "string"},
             "bandwidth": {"type": "integer"},
             "bandwidth_metric": {"type": "string"},
-            "scheduler": {"type": "string"},
+            "scheduler": _SCHEDULER_SCHEMA,
             "enabled": {"type": "boolean"},
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
@@ -429,6 +457,9 @@ class SetShaperPipeTool:
                 structured={"error": "uuid required"},
                 summary="**Error:** `uuid` is required.",
             )
+        refused = _refused_scheduler_response(params)
+        if refused is not None:
+            return refused
         apply = bool(params.get("apply", True))
         try:
             existing_resp = await self.client._make_request(

@@ -56,10 +56,6 @@ SCHEDULER_OPTIONS: dict[str, str] = {
     "fq_pie": "FQ-PIE",
     "qfq": "QFQ",
     "rr": "RR",
-    "drr": "DRR",
-    "wfq": "WFQ",
-    "codel": "CoDel",
-    "pie": "PIE",
 }
 
 DIRECTION_OPTIONS: dict[str, str] = {

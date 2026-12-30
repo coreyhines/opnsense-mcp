@@ -30,6 +30,15 @@
         },
         "scheduler": {
           "default": "fq_codel",
+          "description": "Blank is Weighted Fair Queueing; rr is Deficit Round Robin",
+          "enum": [
+            "",
+            "fifo",
+            "fq_codel",
+            "fq_pie",
+            "qfq",
+            "rr"
+          ],
           "type": "string"
         }
       },
@@ -3111,6 +3120,15 @@
           "type": "string"
         },
         "scheduler": {
+          "description": "Blank is Weighted Fair Queueing; rr is Deficit Round Robin",
+          "enum": [
+            "",
+            "fifo",
+            "fq_codel",
+            "fq_pie",
+            "qfq",
+            "rr"
+          ],
           "type": "string"
         },
         "uuid": {

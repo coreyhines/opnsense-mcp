@@ -34,10 +34,6 @@ RUNTIME_SCHEDULER_ALIASES: dict[str, str] = {
     "fq_pie": "fq_pie",
     "qfq": "qfq",
     "rr": "rr",
-    "drr": "drr",
-    "wfq": "wfq",
-    "codel": "codel",
-    "pie": "pie",
 }
 
 # ---------------------------------------------------------------------------

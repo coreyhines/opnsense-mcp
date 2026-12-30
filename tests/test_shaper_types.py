@@ -378,7 +378,8 @@ def test_is_valid_scheduler_known():
 
 
 def test_is_valid_scheduler_unknown():
-    assert is_valid_scheduler("bogus") is False
+    for name in ("bogus", "drr", "wfq", "codel", "pie"):
+        assert is_valid_scheduler(name) is False
 
 
 def test_is_valid_scheduler_empty_string_allowed():

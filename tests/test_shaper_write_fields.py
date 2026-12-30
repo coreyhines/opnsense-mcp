@@ -505,3 +505,50 @@ async def test_restore_puts_back_a_changed_queue_size(firewall: FakeFirewall) ->
         {"snapshot_id": snapshot_id, "apply": False}
     )
     assert firewall.nodes["pipe"][PIPE] == STORED["pipe"]
+
+
+# --- 5. schedulers ---------------------------------------------------------------
+
+MISSING_SCHEDULERS = ["drr", "wfq", "codel", "pie", "FQ_CODEL", "bogus"]
+SCHEDULERS = ["fifo", "rr", "qfq", "fq_codel", "fq_pie", ""]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduler", MISSING_SCHEDULERS)
+async def test_unknown_scheduler_is_refused_before_any_write(
+    firewall: FakeFirewall, scheduler: str
+) -> None:
+    added = await AddShaperPipeTool(firewall).execute(
+        {"description": "p", "bandwidth": 10, "scheduler": scheduler}
+    )
+    updated = await SetShaperPipeTool(firewall).execute(
+        {"uuid": PIPE, "scheduler": scheduler}
+    )
+    assert added["status"] == updated["status"] == "error"
+    assert added["structured"]["scheduler"] == scheduler
+    assert updated["structured"]["scheduler"] == scheduler
+    assert firewall.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("scheduler", SCHEDULERS)
+async def test_every_model_scheduler_is_stored_as_given(
+    firewall: FakeFirewall, scheduler: str
+) -> None:
+    added = await AddShaperPipeTool(firewall).execute(
+        {"description": "p", "bandwidth": 10, "scheduler": scheduler, "apply": False}
+    )
+    assert added["status"] == "success", added
+    uuid = added["structured"]["pipe"]["uuid"]
+    assert firewall.nodes["pipe"][uuid]["scheduler"] == scheduler
+    firewall.nodes["pipe"][PIPE]["scheduler"] = "fifo" if scheduler != "fifo" else "rr"
+    await SetShaperPipeTool(firewall).execute(
+        {"uuid": PIPE, "scheduler": scheduler, "apply": False}
+    )
+    assert firewall.nodes["pipe"][PIPE]["scheduler"] == scheduler
+
+
+@pytest.mark.parametrize("tool", [AddShaperPipeTool, SetShaperPipeTool])
+def test_schema_offers_only_model_schedulers(tool: Any) -> None:
+    offered = tool.input_schema["properties"]["scheduler"]["enum"]
+    assert sorted(offered) == sorted(SCHEDULERS)

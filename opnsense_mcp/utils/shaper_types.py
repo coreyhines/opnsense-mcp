@@ -49,8 +49,11 @@ INTERPRETATION_VERDICTS: frozenset[str] = _SEVERITY_STATUSES
 # Scheduler constants
 # ---------------------------------------------------------------------------
 
+# The model's option list. Blank is Weighted Fair Queueing and ``rr`` is Deficit
+# Round Robin. CoDel and PIE are the codel_enable/pie_enable flags on a pipe or
+# queue, not schedulers.
 PIPE_SCHEDULERS: frozenset[str] = frozenset(
-    {"fq_codel", "fifo", "fq_pie", "qfq", "rr", "drr", "wfq", "codel", "pie", ""}
+    {"fifo", "rr", "qfq", "fq_codel", "fq_pie", ""}
 )
 
 # ---------------------------------------------------------------------------
