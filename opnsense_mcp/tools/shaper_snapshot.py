@@ -7,10 +7,12 @@ import secrets
 import time
 from typing import TYPE_CHECKING, Any
 
+from opnsense_mcp.utils.api import APIError
 from opnsense_mcp.utils.shaper_cake import CakeError
 from opnsense_mcp.utils.shaper_cake_restore import CakePlan, plan_cake_restore
 from opnsense_mcp.utils.shaper_mutation import (
     apply_snapshot_restore,
+    beside_snapshot,
     capture_pre_mutation_snapshot,
     finish_mutation,
     plan_orphan_removal,
@@ -285,13 +287,19 @@ class RestoreShaperSnapshotTool:
                     "reload of the shaper makes them live. Restoring the same "
                     f"snapshot again finishes the rest.{hint}"
                 )
+            # A lost answer does not say whether the firewall saved that step.
+            pending = True if results else None
+            if isinstance(exc, (APIError, TimeoutError)):
+                hint = f" The step that failed may be saved all the same.{hint}"
+            elif not results:
+                pending = False
             return make_tool_response(
                 status=TOOL_STATUS_ERROR,
                 structured={
                     "error": str(exc),
                     "partial_results": results,
                     "applied": False,
-                    "pending_changes": bool(results),
+                    "pending_changes": pending,
                     **cake.module.fields(),
                     "pre_restore_snapshot_id": pre_restore_id,
                 },
@@ -326,6 +334,8 @@ class RestoreShaperSnapshotTool:
         if orphan_count:
             summary += f", {orphan_count} orphan(s) removed"
         summary += ")."
+        beside, not_live = await beside_snapshot(self.client, snap)
+        structured |= beside
         hints = cake.hints()
         summary += "".join(f" {hint}" for hint in hints)
         # A delete leaves its dummynet pipe running after reconfigure, so a
@@ -342,4 +352,5 @@ class RestoreShaperSnapshotTool:
             verify_kernel=any(action != "del_cake_entry" for action in deletes),
             verify_cake=cake if cake.needs_check else None,
             module_change=cake.module,
+            not_live=not_live,
         )

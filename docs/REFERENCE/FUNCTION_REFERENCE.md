@@ -502,12 +502,25 @@ firewall that has the plugin: every applied write then asks.
 
 `applied` on a pipe, queue or rule write means that OPNsense accepted the reload.
 Their values are not compared with the running shaper, and `not_checked` names
-them. After a delete the running pipes are compared. `flushreload_shaper` is
-`applied` only when every enabled pipe is found in the running shaper.
+them. After a delete, a pipe that stayed in the kernel makes `applied` false; so
+does `apply_shaper` when it finds one. `flushreload_shaper` is `applied` only when
+every enabled pipe is found in the running shaper.
+
+With the os-cake plugin, every applied write also compares CAKE with its stored
+settings, whatever the write was about. If a pipe with an enabled entry does not
+run CAKE, `applied` is false and `cake_verification` says why. A disabled pipe
+is not expected to run it. The module and the sub-tick details are only compared
+when the write concerns them; otherwise `not_checked` has `subtick`.
 
 A restore puts a deleted pipe, queue or rule back under its old uuid. It also gets
 its old number, unless another object got that number since; then it gets a free
 one. Restoring the same snapshot again changes nothing more.
+
+`not_in_snapshot` in the answer of a restore lists the pipes, queues and rules that
+exist beside the snapshot. If one of those rules matches the traffic of a restored
+rule first, `rules_ahead` names both and `applied` is false. That happens with a
+snapshot that version 1.4.0 already restored, because it recreated deleted objects
+under new uuids. Nothing is deleted without `remove_orphans=true` and a token.
 
 | Tool | Purpose |
 |------|---------|

@@ -14,6 +14,7 @@ from opnsense_mcp.tools.shaper_settings import (
 )
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.shaper_cake import (
+    CAKE_NOT_INSTALLED,
     CAKE_READ,
     READ_ERRORS,
     read_settings,
@@ -399,7 +400,7 @@ def orphaned_kernel_pipes(
     return sorted(orphans)
 
 
-async def _kernel_sync_fields(client: ClientT) -> tuple[dict[str, Any], list[str]]:
+async def kernel_sync_fields(client: ClientT) -> tuple[dict[str, Any], list[str]]:
     """Compare the running shaper against the config after an apply.
 
     Returns the structured fields and any hints. A failure to check is not a
@@ -475,8 +476,95 @@ async def loaded_pipe_fields(client: ClientT) -> dict[str, Any]:
     return fields
 
 
-# Never compared with the running shaper.
-_UNCHECKED = ("queues", "rules")
+_MATCH_ANY: dict[str, tuple[Any, ...]] = {
+    "interface": (),
+    "interface2": (None, ""),
+    "direction": (None, ""),
+    "proto": ("ip",),
+    "iplen": (None,),
+    "dscp": (None, ""),
+    "source_port": (None, "", "any"),
+    "destination_port": (None, "", "any"),
+}
+
+
+def _covers(rule: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether *rule* matches all traffic *other* does, field by field."""
+    for name, wildcards in _MATCH_ANY.items():
+        if rule.get(name) not in (other.get(name), *wildcards):
+            return False
+    for name in ("source", "destination"):
+        negated = f"{name}_not"
+        same = (rule.get(name), rule.get(negated)) == (
+            other.get(name),
+            other.get(negated),
+        )
+        if not same and (rule.get(name) != "any" or rule.get(negated)):
+            return False
+    return True
+
+
+def rules_ahead(
+    restored: list[dict[str, Any]], live: list[dict[str, Any]]
+) -> list[dict[str, str]]:
+    """Rules not in a snapshot that take the traffic of one that is.
+
+    Both arguments are rows of ``search_rules``. Until 1.4.0 a restore gave a
+    deleted chain new uuids. Restoring the same snapshot again adds the old chain
+    beside that copy, whose rule has the same match and sequence and can come
+    first. With equal sequences the order is not known here, so both count.
+    """
+    uuids = {str(row.get("uuid") or "") for row in restored}
+    rules: list[dict[str, Any]] = [dict(normalize_rule(row)) for row in live]
+    rules = [rule for rule in rules if rule["enabled"]]
+    return [
+        {"rule": extra["uuid"], "restored_rule": rule["uuid"]}
+        for rule in rules
+        if rule["uuid"] in uuids
+        for extra in rules
+        if extra["uuid"] not in uuids
+        and extra["target_uuid"] != rule["target_uuid"]
+        and (extra["sequence"] or 0) <= (rule["sequence"] or 0)
+        and _covers(extra, rule)
+    ]
+
+
+async def beside_snapshot(
+    client: ClientT, snapshot: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """What a finished restore left beside the snapshot, and why it is not live.
+
+    The second value is empty unless a rule outside the snapshot takes the traffic
+    of a restored one, or that could not be checked.
+    """
+    try:
+        extra = await plan_orphan_removal(client, snapshot)
+        _pipes, _queues, live = await load_pipe_queue_rule_rows(client)
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not read the shaper after a restore")
+        return {"not_in_snapshot": None, "rules_ahead": None}, (
+            "The restored rules could not be read back, so whether another rule "
+            "takes their traffic is not known."
+        )
+    ahead = rules_ahead(list(snapshot.get("search_rules") or []), live)
+    fields = {
+        "not_in_snapshot": {kind: uuids for kind, uuids in extra.items() if uuids},
+        "rules_ahead": ahead,
+    }
+    if not ahead:
+        return fields, ""
+    names = ", ".join(sorted({pair["rule"] for pair in ahead}))
+    return fields, (
+        f"Rule(s) {names} are not in the snapshot and match the same traffic first, "
+        "so it does not reach the restored pipe. An earlier restore by version "
+        "1.4.0 can have left them. Nothing was deleted: compare `rules_ahead` and "
+        "`not_in_snapshot`, then delete or disable them, or restore again with "
+        "remove_orphans=true, which lists what it deletes and asks first."
+    )
+
+
+# Never compared with the running shaper: only that a deleted pipe is gone.
+_UNCHECKED = ("pipes", "queues", "rules")
 
 
 async def finish_mutation(
@@ -491,6 +579,7 @@ async def finish_mutation(
     verify_kernel: bool = False,
     verify_cake: CakePlan | None = None,
     module_change: ModuleChange = NO_CHANGE,
+    not_live: str = "",
 ) -> dict[str, Any]:
     """Apply reconfigure when requested and return standard tool envelope.
 
@@ -498,9 +587,13 @@ async def finish_mutation(
     shaper before it is reported as done. A delete used to report
     ``applied: true`` while the kernel still held the pipe.
 
-    With ``verify_cake``, the same goes for CAKE: its plugin leaves a pipe on
-    its own scheduler without failing the reload. ``module_change`` is what the
-    caller confirmed, or would have to; the loaded module is then checked too.
+    The same goes for CAKE after every apply: its plugin leaves a pipe on its own
+    scheduler without failing the reload, whatever the write was about. Without
+    the plugin there is nothing to check. ``verify_cake`` is what a restore wrote.
+    ``module_change`` is what the caller confirmed, or would have to; the loaded
+    module is then checked too, and otherwise ``subtick`` is in ``not_checked``.
+
+    ``not_live`` is a reason the caller found for the change not to take effect.
 
     Nothing compares the values of pipes, queues and rules with the running
     shaper: for those ``applied`` means that OPNsense accepted the reload, and
@@ -537,10 +630,9 @@ async def finish_mutation(
     if not apply:
         all_hints.extend(staged_hint(module_change))
     if merged["applied"]:
-        # After a delete, the pipes are checked below for one that stayed.
-        merged["not_checked"] = [*([] if verify_kernel else ["pipes"]), *_UNCHECKED]
+        merged["not_checked"] = list(_UNCHECKED)
     if verify_kernel and merged.get("applied"):
-        sync_fields, sync_hints = await _kernel_sync_fields(client)
+        sync_fields, sync_hints = await kernel_sync_fields(client)
         merged.update(sync_fields)
         all_hints.extend(sync_hints)
         # Reconfigure accepted the config, but applied means the runtime
@@ -550,22 +642,34 @@ async def finish_mutation(
             merged["applied"] = False
             final_status = TOOL_STATUS_WARNING
 
-    if (verify_cake or module_change) and reconfigure_result is not None:
+    if reconfigure_result is not None:
         plan = verify_cake or CakePlan(module=module_change)
+        check_subtick = plan.changes_general or bool(plan.module)
         fields, cake_hints = await verify_runtime(
             client,
-            released=plan.released,
-            check_subtick=plan.changes_general or bool(plan.module),
+            released=None,
+            check_subtick=check_subtick,
             written=plan.written,
         )
-        all_hints.extend(cake_hints)
         live = fields.pop("applied")
-        merged["cake_verification"] = fields
-        if not live:
+        missing = fields.get("availability") == CAKE_NOT_INSTALLED
+        if verify_cake or module_change or not missing:
+            merged["cake_verification"] = fields
+            all_hints.extend(cake_hints)
+            if not check_subtick:
+                merged.setdefault("not_checked", []).append("subtick")
+            if not live:
+                merged["config_applied"] = True
+                merged["applied"] = False
+                final_status = TOOL_STATUS_WARNING
+                all_hints.append(f"CAKE is not confirmed live: {fields['reason']}")
+
+    if not_live:
+        if merged.get("applied"):
             merged["config_applied"] = True
-            merged["applied"] = False
-            final_status = TOOL_STATUS_WARNING
-            all_hints.append(f"CAKE is not confirmed live: {fields['reason']}")
+        merged["applied"] = False
+        final_status = TOOL_STATUS_WARNING
+        all_hints.append(not_live)
 
     return build_mutation_response(
         merged,

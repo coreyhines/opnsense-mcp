@@ -201,6 +201,7 @@ class CakeFirewall:
         self.http_errors: dict[str, int] = {}
         # The running state.
         self.sched: dict[str, str] = {}
+        self.rules_file: set[str] = set()
         self.fork_loaded = False
         self.module_swaps = 0
         self.release_us: int | None = None
@@ -221,13 +222,14 @@ class CakeFirewall:
     # --- the kernel ---------------------------------------------------------
 
     def _wanted(self) -> dict[str, str]:
-        """dnctl.py's cake_pipes(): number to the line dnctl prints for it."""
+        """dnctl.py's cake_pipes(): number to the line dnctl prints for it.
+
+        It does not look at whether the pipe is enabled.
+        """
         lines = {}
         for row in self.entries.values():
             pipe = self.pipes.get(row["pipe"])
             if row["enabled"] != "1" or pipe is None or pipe["mask"] != "none":
-                continue
-            if pipe["enabled"] != "1":
                 continue
             lines[pipe["number"]] = self._line(row)
         return lines
@@ -255,13 +257,21 @@ class CakeFirewall:
             words.append(f"overhead {overhead} mpu {mpu} {framing}")
         return " ".join(words)
 
-    def _reload(self) -> None:
-        """dnctl.py: fall back to the pipes' own schedulers without failing."""
-        if self.kernel_stuck:
+    def _reload(self, *, generate: bool = True) -> None:
+        """dnctl.py: fall back to the pipes' own schedulers without failing.
+
+        *generate* renders dnctl.conf first, with the enabled pipes only. Without
+        one, OPNsense turns dnctl off and the wrapper does not run.
+        """
+        if generate:
+            self.rules_file = {
+                pipe["number"] for pipe in self.pipes.values() if pipe["enabled"] == "1"
+            }
+        if self.kernel_stuck or not self.rules_file:
             return
         wanted = self._wanted()
         needed = bool(wanted) or (
-            self.general["subtick_scope"] == "all" and bool(self.pipes)
+            self.general["subtick_scope"] == "all" and bool(self.rules_file)
         )
         fork = needed and self.general["subtick"] == "1" and not self.fork_reason
         # load_dummynet(): any change of module flushes every pipe.
@@ -278,7 +288,12 @@ class CakeFirewall:
             and not self.keep_tag_blockers
         )
         usable = self.fork_loaded or not self.module_reason
-        self.sched = wanted if usable else {}
+        # load_cake() rewrites the lines of the rules file, so only pipes in it.
+        self.sched = (
+            {n: line for n, line in wanted.items() if n in self.rules_file}
+            if usable
+            else {}
+        )
 
     def _status(self) -> dict[str, Any]:
         """status.py's document."""

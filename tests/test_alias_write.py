@@ -106,6 +106,8 @@ def _stub(client: OPNsenseClient, responses: dict[str, Any]) -> list[dict[str, A
         for key, value in responses.items():
             if key in endpoint:
                 return value
+        if endpoint.startswith("/cake/"):
+            raise RequestError("HTTP 404: Endpoint not found")
         return {"result": "saved"}
 
     client._make_request = AsyncMock(side_effect=fake)

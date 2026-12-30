@@ -561,3 +561,108 @@ async def test_the_token_is_at_the_top_level_as_in_every_other_tool(
         assert answer["status"] == "confirmation_required"
         assert answer["confirm_token"] == answer["structured"]["confirm_token"]
     assert "confirm_token" not in await call(firewall, "list_pipes")
+
+
+# --- CAKE after a write that is not about CAKE ------------------------------------------
+
+PLAIN = [
+    ("update_pipe", {"uuid": PIPE, "bandwidth": 500}),
+    ("create_pipe", {"description": "p", "bandwidth": 10}),
+    ("update_queue", {"uuid": QUEUE, "weight": 50}),
+    ("update_rule", {"uuid": RULE, "sequence": 9}),
+    ("toggle_rule", {"uuid": RULE}),
+    ("delete_rule", {"uuid": RULE}),
+    ("apply_preset", {"download_mbit": 100, "upload_mbit": 20}),
+    ("flushreload", {}),
+]
+
+
+async def confirmed(client: Any, action: str, **params: Any) -> dict[str, Any]:
+    """Run an action, and repeat it with the token if it asks for one."""
+    answer = await call(client, action, **params)
+    if answer["status"] != "confirmation_required":
+        return answer
+    return await call(client, action, **params, confirm=answer["confirm_token"])
+
+
+@pytest.mark.parametrize(("action", "params"), PLAIN, ids=lambda v: str(v)[:16])
+async def test_a_plain_write_reports_cake_falling_back(
+    firewall: ShaperFirewall, action: str, params: dict[str, Any]
+) -> None:
+    firewall.module_reason = "cake-kmod is not installed"
+    done = await confirmed(firewall, action, **params)
+
+    assert firewall.sched == {}
+    assert done["status"] == "warning"
+    assert done["structured"]["applied"] is False
+    assert done["structured"]["cake_verification"]["verification"] == "mismatch"
+
+
+@pytest.mark.parametrize(("action", "params"), PLAIN, ids=lambda v: str(v)[:16])
+async def test_a_plain_write_with_cake_intact_is_applied(
+    firewall: ShaperFirewall, action: str, params: dict[str, Any]
+) -> None:
+    done = await confirmed(firewall, action, **params)
+
+    assert done["structured"]["applied"] is True, done
+    assert done["structured"]["cake_verification"]["verification"] == "confirmed"
+
+
+async def test_a_mask_that_takes_cake_off_is_not_applied(
+    firewall: ShaperFirewall,
+) -> None:
+    done = await call(firewall, "update_pipe", uuid=PIPE, mask="src-ip")
+
+    assert firewall.sched == {}
+    assert done["structured"]["applied"] is False
+    problems = done["structured"]["cake_verification"]["problems"]
+    assert [p["pipe"] for p in problems] == [PIPE]
+
+
+async def test_turning_a_pipe_off_is_not_a_cake_fault(
+    firewall: ShaperFirewall,
+) -> None:
+    add_pipe(firewall)
+    done = await call(firewall, "toggle_pipe", uuid=PIPE, enabled=False)
+
+    assert firewall.sched == {}
+    assert done["structured"]["applied"] is True, done
+
+
+async def test_a_module_that_was_not_checked_is_named(
+    firewall: ShaperFirewall,
+) -> None:
+    """A fork held out does not turn an unrelated write into a warning."""
+    firewall.general["subtick"] = "1"
+    firewall.fork_held, firewall.fork_reason = True, "a boot ended in a panic"
+    done = await call(firewall, "update_rule", uuid=RULE, sequence=9)
+
+    assert done["structured"]["applied"] is True, done
+    assert "subtick" in done["structured"]["not_checked"]
+
+
+async def test_a_status_without_usable_asks(firewall: ShaperFirewall) -> None:
+    _fork(firewall)
+    status = firewall._status()
+    del status["subtick"]["usable"]
+    firewall.status_answer = status
+
+    asked = await call(firewall, "update_rule", uuid=RULE, sequence=9)
+
+    assert asked["status"] == "confirmation_required"
+    assert asked["structured"]["dummynet_module_change"] == "unknown"
+
+
+async def test_apply_reports_a_deleted_pipe_the_kernel_still_holds(
+    firewall: ShaperFirewall, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    add_pipe(firewall)
+    held = firewall._statistics()
+    held["items"][-1]["uuid"] = ""
+    del firewall.pipes[SECOND]  # deleted with apply=false
+    monkeypatch.setattr(firewall, "_statistics", lambda: held)
+
+    done = await call(firewall, "apply")
+
+    assert done["structured"]["applied"] is False
+    assert done["structured"]["orphaned_kernel_pipes"] == ["10001"]

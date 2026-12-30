@@ -44,6 +44,7 @@ _NOT_TOOLS = frozenset(
         "dummynet_module_change",
         "dummynet_module_effect",
         "not_checked",
+        "rules_ahead",
         "release_us",
         "not_in_snapshot",
         "not_installed",

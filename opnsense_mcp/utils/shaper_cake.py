@@ -572,12 +572,15 @@ def config_differences(row: dict[str, str], config: str) -> list[str]:
 
 
 def runtime_problems(
-    state: CakeState, status: dict[str, Any], released: set[str]
+    state: CakeState,
+    status: dict[str, Any],
+    released: set[str],
+    off: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Where the kernel disagrees with the stored entries; empty when it agrees.
 
     *released* holds the uuids of pipes that a delete, a disable or a move
-    took off CAKE.
+    took off CAKE. A pipe in *off* need not run, so its entry may be idle.
     """
     running = cake_schedulers(status)
     problems: list[dict[str, Any]] = []
@@ -603,6 +606,8 @@ def runtime_problems(
         elif pipe.number is None:
             report(pipe_uuid, "the pipe's kernel number is unknown")
         elif pipe.number not in running:
+            if off and pipe_uuid in off:
+                continue
             why = ""
             if not pipe.enabled:
                 why = ": the shaper pipe is disabled"
@@ -742,7 +747,7 @@ def _not_checked(
 async def verify_runtime(
     client: Any,
     *,
-    released: set[str],
+    released: set[str] | None,
     check_subtick: bool,
     written: Written | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
@@ -750,6 +755,10 @@ async def verify_runtime(
 
     ``applied`` is true only when everything in *written* was read back and
     matched. A field the kernel shows nothing for is named in ``not_checked``.
+
+    *released* are pipes that must be off CAKE unless an enabled entry names them.
+    None is for a write that is not about CAKE: then it is every pipe, and an entry
+    on a disabled pipe is not expected to run.
     """
     try:
         state = await read_state(client)
@@ -759,12 +768,18 @@ async def verify_runtime(
         return {
             "applied": False,
             "verification": "unverified",
+            "availability": unavailable(exc)[0],
             "reason": f"the running state could not be read: {exc}",
         }, ["Check it with action='cake_status'; the change may be live."]
 
     written = written or Written()
     problems = _stored_problems(state, written)
-    problems += runtime_problems(state, status, released)
+    off: set[str] = set()
+    if released is None:
+        released = set(state.pipes)
+        off = {uuid for uuid, pipe in state.pipes.items() if not pipe.enabled}
+        off -= {state.entries.get(u, {}).get("pipe", "") for u in written.entries}
+    problems += runtime_problems(state, status, released, off)
     if check_subtick:
         problems += subtick_problems(state, status)
     not_checked, reasons = _not_checked(state, status, written)

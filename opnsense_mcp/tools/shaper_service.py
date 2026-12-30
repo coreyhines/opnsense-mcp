@@ -11,6 +11,7 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_pipes,
 )
 from opnsense_mcp.utils.shaper_cake import (
+    CAKE_NOT_INSTALLED,
     CAKE_UNREADABLE,
     cake_schedulers,
     read_view,
@@ -160,7 +161,10 @@ class ApplyShaperTool:
         self.client = client
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        from opnsense_mcp.utils.shaper_mutation import reconfigure_shaper
+        from opnsense_mcp.utils.shaper_mutation import (
+            kernel_sync_fields,
+            reconfigure_shaper,
+        )
 
         if not self.client:
             return make_tool_response(
@@ -207,8 +211,7 @@ class ApplyShaperTool:
             # settings staged with apply=false.
             fields, hints = await verify_runtime(
                 self.client,
-                # Any pipe without an enabled entry has to be off CAKE.
-                released=set(live.pipes) if live else set(),
+                released=None,
                 check_subtick=True,
             )
             structured["applied"] = fields.pop("applied")
@@ -216,6 +219,13 @@ class ApplyShaperTool:
             if not structured["applied"]:
                 structured["config_applied"] = True
                 summary += f" CAKE is not confirmed live: {fields['reason']}"
+        # A pipe deleted with apply=false stays in the kernel, as after a delete.
+        sync, sync_hints = await kernel_sync_fields(self.client)
+        structured |= sync
+        if sync["kernel_in_sync"] is False:
+            structured |= {"applied": False, "config_applied": True}
+            summary += " The kernel still holds a pipe that is not in the settings."
+            hints = hints + sync_hints
         return make_tool_response(
             status=TOOL_STATUS_SUCCESS
             if structured["applied"]
@@ -304,14 +314,19 @@ class FlushReloadShaperTool:
             "OPNsense reports only the last of the three steps (ipfw "
             "reload). shaper(action='statistics') shows what is loaded."
         ]
-        if change and fields["applied"]:
-            cake, more = await verify_runtime(
-                self.client, released=set(), check_subtick=True
-            )
-            fields["applied"] = cake.pop("applied")
+        # The plugin falls back here too without failing the reload.
+        cake, more = await verify_runtime(
+            self.client, released=None, check_subtick=bool(change)
+        )
+        live = cake.pop("applied")
+        if change or cake.get("availability") != CAKE_NOT_INSTALLED:
             fields["cake_verification"] = cake
-            if not fields["applied"]:
-                fields["reason"] = cake["reason"]
+            if not change:
+                fields.setdefault("not_checked", []).append("subtick")
+            if not live:
+                reasons = [fields.get("reason"), cake["reason"]]
+                fields["reason"] = "; ".join(str(r) for r in reasons if r)
+                fields["applied"] = False
             hints += more
         return make_tool_response(
             status=TOOL_STATUS_SUCCESS if fields["applied"] else TOOL_STATUS_WARNING,
