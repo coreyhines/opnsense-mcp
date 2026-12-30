@@ -105,6 +105,7 @@ class FlatShaperPipe(TypedDict, total=False):
     bandwidth_metric: str  # bit|Kbit|Mbit|Gbit
     scheduler: str  # fq_codel|fifo|fq_pie|qfq|rr|""
     mask: str
+    buckets: int | None
     codel_enable: bool
     codel_target_ms: int | None
     codel_interval_ms: int | None
@@ -113,6 +114,7 @@ class FlatShaperPipe(TypedDict, total=False):
     fqcodel_limit: int | None
     fqcodel_flows: int | None
     pie_enable: bool
+    delay_ms: int | None
 
 
 class FlatShaperQueue(TypedDict, total=False):
@@ -124,6 +126,7 @@ class FlatShaperQueue(TypedDict, total=False):
     pipe_uuid: str
     weight: int
     mask: str
+    buckets: int | None
     codel_enable: bool
     codel_target_ms: int | None
     codel_interval_ms: int | None
@@ -139,11 +142,14 @@ class FlatShaperRule(TypedDict, total=False):
     enabled: bool
     interface: str
     interface2: str | None
-    direction: str  # in|out|both
+    direction: str  # in|out|"" (both)
     proto: str  # ip|ip6|tcp|udp|…
+    iplen: int | None
     source: str
+    source_not: bool
     source_port: str | None
     destination: str
+    destination_not: bool
     destination_port: str | None
     dscp: str | None
     target_uuid: str

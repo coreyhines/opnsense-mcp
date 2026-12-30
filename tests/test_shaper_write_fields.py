@@ -38,38 +38,27 @@ from opnsense_mcp.utils.shaper_serialize import (
     merge_flat_into_rule_api_post,
 )
 from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots
+from tests.shaper_model import MODEL
 
 PIPE = "11111111-1111-4111-8111-111111111111"
 QUEUE = "22222222-2222-4222-8222-222222222222"
 RULE = "33333333-3333-4333-8333-333333333333"
 
-MASKS = ("none", "src-ip", "dst-ip", "src-ip6", "dst-ip6")
+# Interfaces are the firewall's own, so the model does not list them.
 OPTIONS: dict[tuple[str, str], tuple[str, ...]] = {
-    ("pipe", "bandwidthMetric"): ("bit", "Kbit", "Mbit", "Gbit"),
-    ("pipe", "mask"): MASKS,
-    ("pipe", "scheduler"): ("", "fifo", "rr", "qfq", "fq_codel", "fq_pie"),
-    ("queue", "mask"): MASKS,
+    (kind, name): field.options if field.required else ("", *field.options)
+    for kind, fields in MODEL.items()
+    for name, field in fields.items()
+    if field.options
+} | {
     ("rule", "interface"): ("lan", "opt1", "wan"),
     ("rule", "interface2"): ("", "lan", "opt1", "wan"),
-    ("rule", "proto"): ("ip", "ip4", "ip6", "udp", "tcp", "tcp_ack", "icmp"),
-    ("rule", "dscp"): ("be", "ef", "af11", "af41", "cs5"),
-    ("rule", "direction"): ("", "in", "out"),
 }
-MULTIPLE = {("rule", "dscp")}
-AS_LIST = {("rule", "source"), ("rule", "destination")}
-REQUIRED = {
-    "pipe": ("bandwidth", "bandwidthMetric", "mask", "description"),
-    "queue": ("pipe", "weight", "mask", "description"),
-    "rule": (
-        "sequence",
-        "interface",
-        "proto",
-        "source",
-        "src_port",
-        "destination",
-        "dst_port",
-        "target",
-    ),
+MULTIPLE = {
+    (k, n) for k, fields in MODEL.items() for n, f in fields.items() if f.multiple
+}
+AS_LIST = {
+    (k, n) for k, fields in MODEL.items() for n, f in fields.items() if f.as_list
 }
 STORED: dict[str, dict[str, str]] = {
     "pipe": {
@@ -130,21 +119,8 @@ STORED: dict[str, dict[str, str]] = {
 }
 UUIDS = {"pipe": PIPE, "queue": QUEUE, "rule": RULE}
 DEFAULTS = {
-    "pipe": dict.fromkeys(STORED["pipe"], "")
-    | {"enabled": "1", "bandwidthMetric": "Kbit", "mask": "none"},
-    "queue": dict.fromkeys(STORED["queue"], "")
-    | {"enabled": "1", "weight": "100", "mask": "none"},
-    "rule": dict.fromkeys(STORED["rule"], "")
-    | {
-        "enabled": "1",
-        "sequence": "1",
-        "interface": "wan",
-        "proto": "ip",
-        "source": "any",
-        "src_port": "any",
-        "destination": "any",
-        "dst_port": "any",
-    },
+    kind: {name: field.default for name, field in fields.items()}
+    for kind, fields in MODEL.items()
 }
 
 
@@ -186,15 +162,20 @@ class FakeFirewall:
         node = base | {k: v for k, v in post.items() if k in base}
         for field, value in node.items():
             assert isinstance(value, str), f"{kind}.{field} posted as {value!r}"
-            if not value and field in REQUIRED[kind]:
+            model = MODEL[kind][field]
+            if not value and model.required:
                 raise RuntimeError(f"{kind}.{field}: a value is required")
             options = self._options(kind, field)
             many = (kind, field) in MULTIPLE
             for key in value.split(",") if many else [value]:
                 if key and options is not None and key not in options:
                     raise RuntimeError(f"{kind}.{field}: {key!r} not in list")
-        if kind == "pipe" and node["queue"] and not 2 <= int(node["queue"]) <= 100:
-            raise RuntimeError("Queue size should be between 2 and 100.")
+            if value and model.minimum is not None:
+                high = float("inf") if model.maximum is None else model.maximum
+                if not model.minimum <= int(value) <= high:
+                    raise RuntimeError(f"{kind}.{field}: {value} out of range")
+        if node.get("codel_enable") == node.get("pie_enable") == "1":
+            raise RuntimeError("CoDel and PIE can not be combined.")
         self.nodes[kind][uuid] = node
 
     async def _make_request(
@@ -233,9 +214,9 @@ class FakeFirewall:
             return {"result": "saved"}
         if verb == "add":
             uuid = f"44444444-4444-4444-8444-{len(self.writes):012d}"
-            self._store(kind, uuid, DEFAULTS[kind], post[kind])
-            if kind != "rule":
-                self.nodes[kind][uuid]["number"] = "10009"
+            number = {} if kind == "rule" else {"number": "10009"}
+            overlay = {"origin": "TrafficShaper", **number}
+            self._store(kind, uuid, DEFAULTS[kind], post[kind] | overlay)
             return {"result": "saved", "uuid": uuid}
         if verb == "del":
             del self.nodes[kind][args[0]]

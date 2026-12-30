@@ -333,10 +333,10 @@ def test_merge_pipe_does_not_mutate_template():
 
 def test_merge_queue_preserves_unmapped_fields():
     uuid = "84c6c7d8-1234-5678-abcd-000000000003"
-    template = {**settings_queue(uuid), "buckets": "64"}
+    template = {**settings_queue(uuid), "origin": "TrafficShaper"}
     flat = normalize_queue({"uuid": uuid, **settings_queue(uuid)})
     merged = merge_flat_into_queue(template, flat)
-    assert merged["buckets"] == "64"
+    assert merged["origin"] == "TrafficShaper"
 
 
 def test_merge_queue_round_trips():

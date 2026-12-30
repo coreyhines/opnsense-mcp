@@ -83,6 +83,7 @@ PIPE_WIRE_NAMES: dict[str, str] = {
     "number": "number",
     "queue_size": "queue",
     "mask": "mask",
+    "buckets": "buckets",
     "scheduler": "scheduler",
     "codel_enable": "codel_enable",
     "codel_target_ms": "codel_target",
@@ -92,6 +93,7 @@ PIPE_WIRE_NAMES: dict[str, str] = {
     "fqcodel_limit": "fqcodel_limit",
     "fqcodel_flows": "fqcodel_flows",
     "pie_enable": "pie_enable",
+    "delay_ms": "delay",
 }
 
 QUEUE_WIRE_NAMES: dict[str, str] = {
@@ -100,6 +102,7 @@ QUEUE_WIRE_NAMES: dict[str, str] = {
     "weight": "weight",
     "pipe_uuid": "pipe",
     "mask": "mask",
+    "buckets": "buckets",
     "codel_enable": "codel_enable",
     "codel_target_ms": "codel_target",
     "codel_interval_ms": "codel_interval",
@@ -114,10 +117,13 @@ RULE_WIRE_NAMES: dict[str, str] = {
     "interface": "interface",
     "interface2": "interface2",
     "proto": "proto",
+    "iplen": "iplen",
     "direction": "direction",
     "source": "source",
+    "source_not": "source_not",
     "source_port": "src_port",
     "destination": "destination",
+    "destination_not": "destination_not",
     "destination_port": "dst_port",
     "dscp": "dscp",
     "target_uuid": "target",
@@ -275,6 +281,8 @@ def serialize_pipe(
     payload["fqcodel_quantum"] = _int_or_empty(flat.get("fqcodel_quantum"))
     payload["fqcodel_limit"] = _int_or_empty(flat.get("fqcodel_limit"))
     payload["fqcodel_flows"] = _int_or_empty(flat.get("fqcodel_flows"))
+    payload["buckets"] = _int_or_empty(flat.get("buckets"))
+    payload["delay"] = _int_or_empty(flat.get("delay_ms"))
     payload["pie_enable"] = _bool_str(flat.get("pie_enable", False))
     if not template:
         return payload
@@ -313,6 +321,7 @@ def serialize_queue(
     payload["enabled"] = _bool_str(flat.get("enabled", False))
     payload["description"] = flat.get("description", "")
     payload["weight"] = str(flat.get("weight", "") or "")
+    payload["buckets"] = _int_or_empty(flat.get("buckets"))
     payload["pipe"] = _enum_field(
         pipe_descriptions, flat.get("pipe_uuid", ""), template.get("pipe")
     )
@@ -377,10 +386,13 @@ def serialize_rule(
     payload["direction"] = _enum_field(
         DIRECTION_OPTIONS, flat.get("direction", ""), template.get("direction")
     )
+    payload["iplen"] = _int_or_empty(flat.get("iplen"))
     payload["source"] = flat.get("source", "any")
+    payload["source_not"] = _bool_str(flat.get("source_not", False))
     # Both ports are required by the model, so "no port" is "any", not a blank.
     payload["src_port"] = flat.get("source_port") or "any"
     payload["destination"] = flat.get("destination", "any")
+    payload["destination_not"] = _bool_str(flat.get("destination_not", False))
     payload["dst_port"] = flat.get("destination_port") or "any"
     payload["dscp"] = flat.get("dscp") or ""
     payload["target"] = _enum_field(

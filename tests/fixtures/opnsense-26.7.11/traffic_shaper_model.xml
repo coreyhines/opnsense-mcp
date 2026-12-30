@@ -1,0 +1,62 @@
+<!-- OPNsense 26.7.11's traffic shaper model, reduced from
+     src/opnsense/mvc/app/models/OPNsense/TrafficShaper/TrafficShaper.xml:
+     every field, with its type, range, options, default, and whether it is
+     required. Messages, labels, filters and relation models are left out, and so
+     is the one constraint: codel_enable and pie_enable cannot both be set. -->
+<items>
+    <pipe>
+        <number type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>65535</MaximumValue><Required>Y</Required></number>
+        <enabled type="BooleanField"><Default>1</Default><Required>Y</Required></enabled>
+        <bandwidth type="IntegerField"><Required>Y</Required><MinimumValue>1</MinimumValue></bandwidth>
+        <bandwidthMetric type="OptionField"><Required>Y</Required><Default>Kbit</Default><OptionValues><bit/><Kbit/><Mbit/><Gbit/></OptionValues></bandwidthMetric>
+        <queue type="IntegerField"><MinimumValue>2</MinimumValue><MaximumValue>100</MaximumValue></queue>
+        <mask type="OptionField"><Required>Y</Required><Default>none</Default><OptionValues><none/><src-ip/><dst-ip/><src-ip6/><dst-ip6/></OptionValues></mask>
+        <buckets type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>65535</MaximumValue></buckets>
+        <scheduler type="OptionField"><OptionValues><fifo/><rr/><qfq/><fq_codel/><fq_pie/></OptionValues></scheduler>
+        <codel_enable type="BooleanField"><Default>0</Default><Required>Y</Required></codel_enable>
+        <codel_target type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>10000</MaximumValue></codel_target>
+        <codel_interval type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>10000</MaximumValue></codel_interval>
+        <codel_ecn_enable type="BooleanField"><Default>0</Default><Required>Y</Required></codel_ecn_enable>
+        <pie_enable type="BooleanField"><Default>0</Default><Required>Y</Required></pie_enable>
+        <fqcodel_quantum type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>65535</MaximumValue></fqcodel_quantum>
+        <fqcodel_limit type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>65535</MaximumValue></fqcodel_limit>
+        <fqcodel_flows type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>65535</MaximumValue></fqcodel_flows>
+        <origin type="TextField"></origin>
+        <delay type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>3000</MaximumValue></delay>
+        <description type="DescriptionField"><Required>Y</Required></description>
+    </pipe>
+    <queue>
+        <number type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>65535</MaximumValue><Required>Y</Required></number>
+        <enabled type="BooleanField"><Default>1</Default><Required>Y</Required></enabled>
+        <pipe type="ModelRelationField"><Required>Y</Required></pipe>
+        <weight type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>100</MaximumValue><Default>100</Default><Required>Y</Required></weight>
+        <mask type="OptionField"><Required>Y</Required><Default>none</Default><OptionValues><none/><src-ip/><dst-ip/><src-ip6/><dst-ip6/></OptionValues></mask>
+        <buckets type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>65535</MaximumValue></buckets>
+        <codel_enable type="BooleanField"><Default>0</Default><Required>Y</Required></codel_enable>
+        <codel_target type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>10000</MaximumValue></codel_target>
+        <codel_interval type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>10000</MaximumValue></codel_interval>
+        <codel_ecn_enable type="BooleanField"><Default>0</Default><Required>Y</Required></codel_ecn_enable>
+        <pie_enable type="BooleanField"><Default>0</Default><Required>Y</Required></pie_enable>
+        <description type="DescriptionField"><Required>Y</Required></description>
+        <origin type="TextField"></origin>
+    </queue>
+    <rule>
+        <enabled type="BooleanField"><Default>1</Default><Required>Y</Required></enabled>
+        <sequence type="IntegerField"><MinimumValue>1</MinimumValue><MaximumValue>1000000</MaximumValue><Required>Y</Required><Default>1</Default></sequence>
+        <interface type="InterfaceField"><Required>Y</Required><Default>wan</Default></interface>
+        <interface2 type="InterfaceField"></interface2>
+        <proto type="OptionField"><Required>Y</Required><Default>ip</Default><OptionValues><ip/><ip4/><ip6/><udp/><tcp/><tcp_ack/><tcp_ack_not/><icmp/><ipv6-icmp/><igmp/><esp/><ah/><gre/></OptionValues></proto>
+        <iplen type="IntegerField"><MinimumValue>2</MinimumValue><MaximumValue>65535</MaximumValue></iplen>
+        <source type="NetworkField"><Required>Y</Required><Default>any</Default><AsList>Y</AsList></source>
+        <source_not type="BooleanField"><Default>0</Default><Required>Y</Required></source_not>
+        <src_port type="PortField"><Required>Y</Required><Default>any</Default></src_port>
+        <destination type="NetworkField"><Required>Y</Required><Default>any</Default><AsList>Y</AsList></destination>
+        <destination_not type="BooleanField"><Default>0</Default><Required>Y</Required></destination_not>
+        <dst_port type="PortField"><Required>Y</Required><Default>any</Default></dst_port>
+        <dscp type="OptionField"><Multiple>Y</Multiple><OptionValues><be/><ef/><af11/><af12/><af13/><af21/><af22/><af23/><af31/><af32/><af33/><af41/><af42/><af43/><cs1/><cs2/><cs3/><cs4/><cs5/><cs6/><cs7/></OptionValues></dscp>
+        <direction type="OptionField"><OptionValues><in/><out/></OptionValues></direction>
+        <target type="ModelRelationField"><Required>Y</Required></target>
+        <description type="DescriptionField"></description>
+        <origin type="TextField"></origin>
+    </rule>
+</items>

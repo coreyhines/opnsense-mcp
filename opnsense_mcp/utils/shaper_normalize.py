@@ -116,6 +116,8 @@ def normalize_pipe(row: dict[str, Any]) -> FlatShaperPipe:
         fqcodel_limit=_parse_optional_int(row.get("fqcodel_limit", "")),
         fqcodel_flows=_parse_optional_int(row.get("fqcodel_flows", "")),
         pie_enable=parse_boolish(row.get("pie_enable", "0")),
+        buckets=_parse_optional_int(row.get("buckets", "")),
+        delay_ms=_parse_optional_int(row.get("delay", "")),
     )
 
 
@@ -128,6 +130,7 @@ def normalize_queue(row: dict[str, Any]) -> FlatShaperQueue:
         pipe_uuid=_resolve_str_or_enum(row.get("pipe", "")),
         weight=_parse_required_int(row.get("weight")),
         mask=_resolve_str_or_enum(row.get("mask", "")),
+        buckets=_parse_optional_int(row.get("buckets", "")),
         codel_enable=parse_boolish(row.get("codel_enable", "0")),
         codel_target_ms=_parse_optional_int(row.get("codel_target", "")),
         codel_interval_ms=_parse_optional_int(row.get("codel_interval", "")),
@@ -150,13 +153,16 @@ def normalize_rule(row: dict[str, Any]) -> FlatShaperRule:
         else (selected_enum(interface2_raw) or None),
         direction=_resolve_str_or_enum(row.get("direction", "")),
         proto=_resolve_str_or_enum(row.get("proto", "")),
+        iplen=_parse_optional_int(row.get("iplen", "")),
         # Resolved like every other enum field on the rule. Passing these
         # through raw meant `settings` returned {'any': {'selected': 1, ...}}
         # where `list_rules` returned 'any' -- the same field in two shapes
         # depending on which action a caller happened to use.
         source=selected_values(row.get("source", "any")) or "any",
+        source_not=parse_boolish(row.get("source_not", "0")),
         source_port=_resolve_optional_str(row.get("src_port", "")),
         destination=selected_values(row.get("destination", "any")) or "any",
+        destination_not=parse_boolish(row.get("destination_not", "0")),
         destination_port=_resolve_optional_str(row.get("dst_port", "")),
         dscp=selected_values(row.get("dscp", "")) or None,
         target_uuid=_resolve_str_or_enum(row.get("target", "")),

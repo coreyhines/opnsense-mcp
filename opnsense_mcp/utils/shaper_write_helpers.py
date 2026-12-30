@@ -10,6 +10,9 @@ import time
 from typing import Any
 
 from opnsense_mcp.utils.shaper_serialize import (
+    PIPE_WIRE_NAMES,
+    QUEUE_WIRE_NAMES,
+    RULE_WIRE_NAMES,
     merge_flat_into_pipe,
     merge_flat_into_queue,
     merge_flat_into_rule,
@@ -119,57 +122,11 @@ def detect_idempotent_set(
     ignored.  None is treated as equal to an empty string ("") per OPNsense
     normalization conventions.
     """
-    # Keys that matter for pipe comparison
-    pipe_keys = {
-        "uuid",
-        "number",
-        "queue_size",
-        "description",
-        "enabled",
-        "bandwidth",
-        "bandwidth_metric",
-        "scheduler",
-        "mask",
-        "codel_enable",
-        "codel_target_ms",
-        "codel_interval_ms",
-        "codel_ecn_enable",
-        "fqcodel_quantum",
-        "fqcodel_limit",
-        "fqcodel_flows",
-        "pie_enable",
-    }
-
-    queue_keys = {
-        "uuid",
-        "description",
-        "enabled",
-        "pipe_uuid",
-        "weight",
-        "mask",
-        "codel_enable",
-        "codel_target_ms",
-        "codel_interval_ms",
-        "codel_ecn_enable",
-        "pie_enable",
-    }
-
-    rule_keys = {
-        "uuid",
-        "description",
-        "enabled",
-        "interface",
-        "interface2",
-        "direction",
-        "proto",
-        "source",
-        "source_port",
-        "destination",
-        "destination_port",
-        "dscp",
-        "target_uuid",
-        "sequence",
-    }
+    # Every field a write can change. A hand-kept list here reports an update
+    # to a field it misses as unchanged, and drops it.
+    pipe_keys = {"uuid", *PIPE_WIRE_NAMES}
+    queue_keys = {"uuid", *QUEUE_WIRE_NAMES}
+    rule_keys = {"uuid", *RULE_WIRE_NAMES}
 
     def _same_value(a: Any, b: Any) -> bool:
         """Compare two values with None / empty-string equivalence."""
