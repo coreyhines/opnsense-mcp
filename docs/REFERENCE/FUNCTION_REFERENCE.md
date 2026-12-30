@@ -482,6 +482,32 @@ Destructive deletes require a **confirm** token from the first call.
 | `restore_shaper_snapshot` | Roll back to a captured snapshot; optional `remove_orphans=true` deletes objects not in the snapshot |
 | `apply_shaper_preset` | `bufferbloat_wan` — FQ-CoDel pipes at **85% rounded** ISP rates (`rate_policy: 85pct_round`) |
 
+### CAKE scheduler
+
+These actions of the `shaper` tool need the third-party
+[os-cake](https://github.com/pletch/opnsense-cake) plugin, and an API user with
+the `Firewall: Shaper: CAKE` privilege. Without either, they return an error
+that says which one is missing. The other shaper actions do not use the plugin.
+
+| Action | Purpose |
+|--------|---------|
+| `cake_status` | Kernel module loaded and usable or why not, pipes running CAKE, warnings, whether statistics are available |
+| `list_cake` / `get_cake` | Stored CAKE entries, one per shaper pipe |
+| `create_cake` | Put a pipe on CAKE. Refuses a pipe that is missing, masked, already has an entry, or is the direct target of an enabled rule |
+| `update_cake` | Change only the fields passed, including `enabled`. Can also empty optional fields |
+| `delete_cake` | Return the pipe to its own scheduler; needs a `confirm` token |
+| `cake_settings` / `update_cake_settings` | Sub-tick release, its interval and scope, and skipping ipfw on output. Sub-tick release replaces the whole dummynet module with a beta fork |
+| `cake_retry` | Clear the crash markers that keep dummynet-st out, and reload the shaper |
+
+The plugin's reload answers ok even when CAKE cannot run and each pipe keeps its
+own scheduler. `applied` is therefore true only when the plugin's status shows
+the pipe of every enabled entry on CAKE with the stored settings, and a disabled
+or deleted entry's pipe off it. `verification` says whether the
+status confirmed the change, contradicted it, or could not be read.
+
+CAKE entries are not part of the shaper snapshots. Updates and deletes return
+the old entry as `previous` instead of a snapshot id.
+
 Typical agent flows:
 
 - **Audit**: `audit_shaper_config` → report scheduler drift, missing IPv6 rules, bandwidth vs WAN
