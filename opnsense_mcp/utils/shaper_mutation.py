@@ -477,20 +477,20 @@ async def loaded_pipe_fields(client: ClientT) -> dict[str, Any]:
     return fields
 
 
-_MATCH_ANY: dict[str, tuple[Any, ...]] = {
-    "interface": (),
-    "interface2": (None, ""),
-    "direction": (None, ""),
-    "dscp": (None, ""),
-}
-
-
 def _port_range(term: str) -> tuple[int, int] | None:
     """The ends of a numeric port or port range."""
     low, _, high = term.partition("-")
     if not low.isdigit() or not (high or low).isdigit():
         return None
     return int(low), int(high or low)
+
+
+def _networks(term: str, other: str) -> tuple[Any, Any] | None:
+    """Both terms as networks, or None when one is a name."""
+    try:
+        return ip_network(term, strict=False), ip_network(other, strict=False)
+    except ValueError:
+        return None
 
 
 def _within(inner: str, outer: str) -> bool:
@@ -500,12 +500,18 @@ def _within(inner: str, outer: str) -> bool:
     ports = _port_range(inner), _port_range(outer)
     if ports[0] and ports[1]:
         return ports[1][0] <= ports[0][0] and ports[0][1] <= ports[1][1]
-    try:
-        nets = ip_network(inner, strict=False), ip_network(outer, strict=False)
-        return nets[0].subnet_of(nets[1])  # type: ignore[arg-type]
-    except (ValueError, TypeError):
-        # Not an address, or one IPv4 and one IPv6.
-        return False
+    nets = _networks(inner, outer)
+    return bool(
+        nets and nets[0].version == nets[1].version and nets[0].subnet_of(nets[1])
+    )
+
+
+def _apart(term: str, other: str) -> bool:
+    """Whether two address terms surely share no address."""
+    nets = _networks(term, other)
+    return bool(
+        nets and (nets[0].version != nets[1].version or not nets[0].overlaps(nets[1]))
+    )
 
 
 def _terms(value: Any) -> list[str]:
@@ -522,35 +528,52 @@ def _all_within(inner: Any, outer: Any) -> bool:
     return all(any(_within(term, other) for other in wide) for term in _terms(inner))
 
 
+def _address_covers(rule: dict[str, Any], other: dict[str, Any], name: str) -> bool:
+    """Whether *rule* matches every address *other* does, in source or destination."""
+    wide, narrow = rule.get(name), other.get(name)
+    if rule.get(f"{name}_not"):
+        if other.get(f"{name}_not"):
+            return _all_within(wide, narrow)
+        return all(_apart(a, b) for a in _terms(wide) for b in _terms(narrow))
+    if other.get(f"{name}_not"):
+        return wide == "any"
+    return _all_within(narrow, wide)
+
+
+def _ways(rule: dict[str, Any]) -> list[tuple[Any, Any]]:
+    """The (receiving, sending) interfaces a rule is generated for; None is any."""
+    one, two = rule.get("interface"), rule.get("interface2") or None
+    into, out = (one, two), (two, one)
+    return {"in": [into], "out": [out]}.get(str(rule.get("direction")), [into, out])
+
+
 def _covers(rule: dict[str, Any], other: dict[str, Any]) -> bool:
-    """Whether *rule* matches all traffic *other* does, as far as the fields tell.
+    """Whether *rule* matches all traffic *other* does, as ipfw.conf writes them.
 
     Host names and aliases only count when they are the same on both sides.
     """
-    for name, wildcards in _MATCH_ANY.items():
-        if rule.get(name) not in (other.get(name), *wildcards):
+    for way in _ways(other):
+        if not any(
+            wide[0] in (None, way[0]) and wide[1] in (None, way[1])
+            for wide in _ways(rule)
+        ):
             return False
-    # tcp covers tcp_ack and tcp_ack_not.
     proto, narrower = str(rule.get("proto")), str(other.get("proto"))
-    if proto != "ip" and narrower != proto and not narrower.startswith(f"{proto}_"):
+    acks = ("tcp_ack", "tcp_ack_not")
+    if proto not in ("ip", narrower) and not (proto == "tcp" and narrower in acks):
         return False
     # The generated rule says "iplen 1-N".
     if rule.get("iplen") and rule["iplen"] < (other.get("iplen") or 65536):
         return False
-    for name in ("source", "destination"):
-        negated = f"{name}_not"
-        if rule.get(negated) or other.get(negated):
-            same = (rule.get(name), rule.get(negated)) == (
-                other.get(name),
-                other.get(negated),
-            )
-            if not same and (rule.get(name) != "any" or rule.get(negated)):
-                return False
-        elif not _all_within(other.get(name), rule.get(name)):
-            return False
-        if not _all_within(other.get(f"{name}_port"), rule.get(f"{name}_port")):
-            return False
-    return True
+    return all(
+        (
+            _all_within(other.get("dscp"), rule.get("dscp")),
+            _address_covers(rule, other, "source"),
+            _address_covers(rule, other, "destination"),
+            _all_within(other.get("source_port"), rule.get("source_port")),
+            _all_within(other.get("destination_port"), rule.get("destination_port")),
+        )
+    )
 
 
 def rules_ahead(

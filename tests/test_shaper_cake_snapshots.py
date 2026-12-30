@@ -211,7 +211,9 @@ async def test_a_copy_left_by_1_4_0_is_reported(firewall: ShaperFirewall) -> Non
         ({"sequence": "9999"}, False),
         ({"enabled": "0"}, False),
         ({"interface": "opt9"}, False),
-        ({"source": "192.0.2.77"}, False),
+        # The restored rule is "not 192.0.2.0/24,...", which this contains.
+        ({"source": "192.0.2.77"}, True),
+        ({"source": "192.0.2.77", "source_not": "0"}, False),
         ({"iplen": "1600"}, True),
         ({"iplen": "64"}, False),
         ({"src_port": "1000-65535"}, True),
@@ -237,6 +239,53 @@ async def test_which_rules_take_the_traffic_of_a_restored_one(
     assert rules_ahead([old], [old, same], targets) == []
     # ipfw.conf leaves out a rule whose queue or pipe is off.
     assert rules_ahead([old], [old, new], {QUEUE}) == []
+
+
+PLAIN = {"source": "192.0.2.0/25", "source_not": "0", "dscp": "", "proto": "tcp"}
+
+
+@pytest.mark.parametrize(
+    ("restored", "extra", "ahead"),
+    [
+        ({"dscp": "ef"}, {"dscp": "ef,af41"}, True),
+        ({"dscp": "ef,af41"}, {"dscp": "ef"}, False),
+        ({"dscp": ""}, {"dscp": "ef"}, False),
+        ({"proto": "tcp_ack"}, {"proto": "tcp"}, True),
+        ({"proto": "tcp_ack_not"}, {"proto": "tcp_ack"}, False),
+        ({}, {"source": "198.51.100.0/24", "source_not": "1"}, True),
+        ({}, {"source": "192.0.2.0/28", "source_not": "1"}, False),
+        ({}, {"source": "some_alias", "source_not": "1"}, False),
+        (
+            {"source": "192.0.2.0/24", "source_not": "1"},
+            {"source": "192.0.2.0/25", "source_not": "1"},
+            True,
+        ),
+        (
+            {"source": "192.0.2.0/25", "source_not": "1"},
+            {"source": "192.0.2.0/24", "source_not": "1"},
+            False,
+        ),
+        ({"source_not": "1"}, {"source": "192.0.2.0/24"}, False),
+        (
+            {"interface": "lan", "interface2": "wan", "direction": "out"},
+            {"interface": "wan", "interface2": "lan", "direction": "in"},
+            True,
+        ),
+        ({"direction": ""}, {"direction": "in"}, False),
+        ({"direction": "in"}, {"direction": ""}, True),
+        ({"interface2": "lan"}, {"interface2": ""}, True),
+        ({"interface2": ""}, {"interface2": "lan"}, False),
+    ],
+    ids=str,
+)
+async def test_coverage_follows_the_generated_ipfw_rule(
+    restored: dict[str, str], extra: dict[str, str], ahead: bool
+) -> None:
+    base = {**ShaperFirewall().rules[RULE], **PLAIN}
+    old = {**base, **restored, "uuid": RULE}
+    new = {**base, **extra, "uuid": NEW_RULE, "target": NEW_QUEUE}
+
+    assert bool(rules_ahead([old], [old, new], {QUEUE, NEW_QUEUE})) is ahead
 
 
 @pytest.mark.parametrize("kind", ["pipes", "queues"])
