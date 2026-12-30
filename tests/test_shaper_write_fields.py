@@ -1,0 +1,354 @@
+"""Shaper writes keep the stored fields the caller did not change (#170).
+
+The fake below follows the OPNsense 26.7.11 model and controllers rather than
+the shapes our normalizers expect: ``get_*`` renders option and list fields as
+``{key: {value, selected}}``, ``search_*`` renders the same fields as
+comma-joined strings, ``set_*`` ignores keys the model does not have, and a
+value the model refuses fails the whole write.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import Any
+
+import pytest
+
+from opnsense_mcp.tools.shaper_pipes import (
+    AddShaperPipeTool,
+    DeleteShaperPipeTool,
+    ListShaperPipesTool,
+    SetShaperPipeTool,
+    ToggleShaperPipeTool,
+)
+from opnsense_mcp.tools.shaper_queues import SetShaperQueueTool, ToggleShaperQueueTool
+from opnsense_mcp.tools.shaper_rules import (
+    AddShaperRuleTool,
+    DeleteShaperRuleTool,
+    GetShaperRuleTool,
+    ListShaperRulesTool,
+    SetShaperRuleTool,
+    ToggleShaperRuleTool,
+)
+from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
+from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
+from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots
+
+PIPE = "11111111-1111-4111-8111-111111111111"
+QUEUE = "22222222-2222-4222-8222-222222222222"
+RULE = "33333333-3333-4333-8333-333333333333"
+
+MASKS = ("none", "src-ip", "dst-ip", "src-ip6", "dst-ip6")
+OPTIONS: dict[tuple[str, str], tuple[str, ...]] = {
+    ("pipe", "bandwidthMetric"): ("bit", "Kbit", "Mbit", "Gbit"),
+    ("pipe", "mask"): MASKS,
+    ("pipe", "scheduler"): ("", "fifo", "rr", "qfq", "fq_codel", "fq_pie"),
+    ("queue", "mask"): MASKS,
+    ("rule", "interface"): ("lan", "opt1", "wan"),
+    ("rule", "interface2"): ("", "lan", "opt1", "wan"),
+    ("rule", "proto"): ("ip", "ip4", "ip6", "udp", "tcp", "tcp_ack", "icmp"),
+    ("rule", "dscp"): ("be", "ef", "af11", "af41", "cs5"),
+    ("rule", "direction"): ("", "in", "out"),
+}
+MULTIPLE = {("rule", "dscp")}
+AS_LIST = {("rule", "source"), ("rule", "destination")}
+REQUIRED = {
+    "pipe": ("bandwidth", "bandwidthMetric", "mask", "description"),
+    "queue": ("pipe", "weight", "mask", "description"),
+    "rule": (
+        "sequence",
+        "interface",
+        "proto",
+        "source",
+        "src_port",
+        "destination",
+        "dst_port",
+        "target",
+    ),
+}
+STORED: dict[str, dict[str, str]] = {
+    "pipe": {
+        "number": "10000",
+        "enabled": "1",
+        "bandwidth": "850",
+        "bandwidthMetric": "Mbit",
+        "queue": "50",
+        "mask": "src-ip6",
+        "buckets": "128",
+        "scheduler": "fq_codel",
+        "codel_enable": "0",
+        "codel_target": "5",
+        "codel_interval": "100",
+        "codel_ecn_enable": "1",
+        "pie_enable": "0",
+        "fqcodel_quantum": "1514",
+        "fqcodel_limit": "10240",
+        "fqcodel_flows": "1024",
+        "origin": "TrafficShaper",
+        "delay": "7",
+        "description": "Download pipe",
+    },
+    "queue": {
+        "number": "10000",
+        "enabled": "1",
+        "pipe": PIPE,
+        "weight": "100",
+        "mask": "dst-ip6",
+        "buckets": "64",
+        "codel_enable": "1",
+        "codel_target": "5",
+        "codel_interval": "100",
+        "codel_ecn_enable": "1",
+        "pie_enable": "0",
+        "description": "Download queue",
+        "origin": "TrafficShaper",
+    },
+    "rule": {
+        "enabled": "1",
+        "sequence": "3",
+        "interface": "wan",
+        "interface2": "lan",
+        "proto": "tcp",
+        "iplen": "1500",
+        "source": "192.0.2.0/24,198.51.100.7",
+        "source_not": "1",
+        "src_port": "1024-65535",
+        "destination": "203.0.113.0/24,2001:db8::/32",
+        "destination_not": "0",
+        "dst_port": "https",
+        "dscp": "ef,af41,cs5",
+        "direction": "",
+        "target": QUEUE,
+        "description": "Download rule",
+        "origin": "TrafficShaper",
+    },
+}
+UUIDS = {"pipe": PIPE, "queue": QUEUE, "rule": RULE}
+DEFAULTS = {
+    "pipe": dict.fromkeys(STORED["pipe"], "")
+    | {"enabled": "1", "bandwidthMetric": "Kbit", "mask": "none"},
+    "queue": dict.fromkeys(STORED["queue"], "")
+    | {"enabled": "1", "weight": "100", "mask": "none"},
+    "rule": dict.fromkeys(STORED["rule"], "")
+    | {
+        "enabled": "1",
+        "sequence": "1",
+        "interface": "wan",
+        "proto": "ip",
+        "source": "any",
+        "src_port": "any",
+        "destination": "any",
+        "dst_port": "any",
+    },
+}
+
+
+class FakeFirewall:
+    """The traffic shaper settings API, as the 26.7.11 controllers behave."""
+
+    def __init__(self) -> None:
+        self.nodes = {kind: {UUIDS[kind]: dict(STORED[kind])} for kind in STORED}
+        self.writes: list[tuple[str, dict[str, Any]]] = []
+
+    def _options(self, kind: str, field: str) -> tuple[str, ...] | None:
+        if (kind, field) == ("queue", "pipe"):
+            return tuple(self.nodes["pipe"])
+        if (kind, field) == ("rule", "target"):
+            return (*self.nodes["pipe"], *self.nodes["queue"])
+        return OPTIONS.get((kind, field))
+
+    def _get(self, kind: str, uuid: str) -> dict[str, Any]:
+        """``getNodes()``: option and list fields as selection maps."""
+        node: dict[str, Any] = {}
+        for field, stored in self.nodes[kind][uuid].items():
+            options = self._options(kind, field)
+            if (kind, field) in AS_LIST:
+                options = tuple(stored.split(","))
+            if options is None:
+                node[field] = stored
+                continue
+            chosen = stored.split(",") if (kind, field) in MULTIPLE else [stored]
+            if (kind, field) in AS_LIST:
+                chosen = stored.split(",")
+            node[field] = {
+                key: {"value": key or "blank", "selected": int(key in chosen)}
+                for key in options
+            }
+        return node
+
+    def _store(self, kind: str, uuid: str, base: dict[str, str], post: Any) -> None:
+        """``setNodes()`` then validation; nothing is kept if a value is refused."""
+        node = base | {k: v for k, v in post.items() if k in base}
+        for field, value in node.items():
+            assert isinstance(value, str), f"{kind}.{field} posted as {value!r}"
+            if not value and field in REQUIRED[kind]:
+                raise RuntimeError(f"{kind}.{field}: a value is required")
+            options = self._options(kind, field)
+            many = (kind, field) in MULTIPLE
+            for key in value.split(",") if many else [value]:
+                if key and options is not None and key not in options:
+                    raise RuntimeError(f"{kind}.{field}: {key!r} not in list")
+        if kind == "pipe" and node["queue"] and not 2 <= int(node["queue"]) <= 100:
+            raise RuntimeError("Queue size should be between 2 and 100.")
+        self.nodes[kind][uuid] = node
+
+    async def _make_request(
+        self, method: str, endpoint: str, **kwargs: Any
+    ) -> dict[str, Any]:
+        parts = endpoint.strip("/").split("/")
+        if parts[1] == "service":
+            return {"status": "ok"}
+        verb, _, noun = parts[2].partition("_")
+        kind = noun.removesuffix("s")
+        args = parts[3:]
+        if verb == "search":
+            rows = [
+                {"uuid": uuid, **node, "%origin": "label"}
+                for uuid, node in self.nodes[kind].items()
+            ]
+            return {"rows": rows, "rowCount": len(rows), "total": len(rows)}
+        if parts[2] == "get":
+            tree = {
+                f"{k}s": {k: {uuid: self._get(k, uuid) for uuid in self.nodes[k]}}
+                for k in self.nodes
+            }
+            return {"ts": tree}
+        if verb == "get":
+            if args[0] not in self.nodes[kind]:
+                return {}
+            return {kind: self._get(kind, args[0])}
+
+        assert method == "POST"
+        post = kwargs.get("json") or {}
+        self.writes.append((endpoint, copy.deepcopy(post)))
+        if parts[2] == "set":
+            return {"result": "saved"}
+        if verb == "set":
+            self._store(kind, args[0], self.nodes[kind][args[0]], post[kind])
+            return {"result": "saved"}
+        if verb == "add":
+            uuid = f"44444444-4444-4444-8444-{len(self.writes):012d}"
+            self._store(kind, uuid, DEFAULTS[kind], post[kind])
+            if kind != "rule":
+                self.nodes[kind][uuid]["number"] = "10009"
+            return {"result": "saved", "uuid": uuid}
+        if verb == "del":
+            del self.nodes[kind][args[0]]
+            return {"result": "deleted"}
+        assert verb == "toggle"
+        node = self.nodes[kind].get(args[0])
+        if node is None:
+            raise RuntimeError("API error: failed")
+        before = node["enabled"]
+        node["enabled"] = args[1] if len(args) > 1 else str(1 - int(before))
+        return {
+            "result": "Enabled" if node["enabled"] == "1" else "Disabled",
+            "changed": node["enabled"] != before,
+        }
+
+
+@pytest.fixture
+def firewall() -> FakeFirewall:
+    return FakeFirewall()
+
+
+@pytest.fixture(autouse=True)
+def reset_snapshots() -> None:
+    clear_snapshots()
+
+
+# --- 1. toggle ---------------------------------------------------------------
+
+TOGGLES = [
+    ("pipe", ToggleShaperPipeTool),
+    ("queue", ToggleShaperQueueTool),
+    ("rule", ToggleShaperRuleTool),
+]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+@pytest.mark.parametrize("stored", ["0", "1"])
+@pytest.mark.parametrize("wanted", [True, False])
+async def test_toggle_sets_the_state_it_was_asked_for(
+    firewall: FakeFirewall, kind: str, tool: Any, stored: str, wanted: bool
+) -> None:
+    uuid = UUIDS[kind]
+    firewall.nodes[kind][uuid]["enabled"] = stored
+    resp = await tool(firewall).execute(
+        {"uuid": uuid, "enabled": wanted, "apply": False}
+    )
+    assert resp["status"] == "success"
+    assert firewall.nodes[kind][uuid]["enabled"] == str(int(wanted))
+    assert resp["structured"]["enabled"] is wanted
+    assert resp["structured"]["changed"] is (stored != str(int(wanted)))
+    assert firewall.writes[0][0].endswith(f"/toggle_{kind}/{uuid}/{int(wanted)}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+@pytest.mark.parametrize("stored", ["0", "1"])
+async def test_toggle_without_a_state_flips_and_reports_the_result(
+    firewall: FakeFirewall, kind: str, tool: Any, stored: str
+) -> None:
+    uuid = UUIDS[kind]
+    firewall.nodes[kind][uuid]["enabled"] = stored
+    resp = await tool(firewall).execute({"uuid": uuid, "apply": False})
+    assert firewall.nodes[kind][uuid]["enabled"] == str(1 - int(stored))
+    assert resp["structured"]["enabled"] is (stored == "0")
+    assert firewall.writes[0][0].endswith(f"/toggle_{kind}/{uuid}")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+@pytest.mark.parametrize(
+    ("raw", "state"), [("false", "0"), ("0", "0"), (0, "0"), ("true", "1"), (1, "1")]
+)
+async def test_toggle_does_not_read_a_false_string_as_true(
+    firewall: FakeFirewall, kind: str, tool: Any, raw: Any, state: str
+) -> None:
+    uuid = UUIDS[kind]
+    await tool(firewall).execute({"uuid": uuid, "enabled": raw, "apply": False})
+    assert firewall.nodes[kind][uuid]["enabled"] == state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+@pytest.mark.parametrize("raw", ["maybe", "", 2, [], "1/../../x"])
+async def test_toggle_refuses_an_unreadable_state_before_writing(
+    firewall: FakeFirewall, kind: str, tool: Any, raw: Any
+) -> None:
+    resp = await tool(firewall).execute({"uuid": UUIDS[kind], "enabled": raw})
+    assert resp["status"] == "error"
+    assert firewall.writes == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+@pytest.mark.parametrize(
+    "answer", [{}, {"result": "saved"}, {"result": "Enabled", "changed": True}]
+)
+async def test_toggle_answer_that_is_not_the_asked_state_is_an_error(
+    firewall: FakeFirewall, kind: str, tool: Any, answer: dict[str, Any]
+) -> None:
+    original = firewall._make_request
+    applied: list[str] = []
+
+    async def answering(method: str, endpoint: str, **kwargs: Any) -> dict[str, Any]:
+        if "/toggle_" in endpoint:
+            return answer
+        if endpoint.endswith("/reconfigure"):
+            applied.append(endpoint)
+        return await original(method, endpoint, **kwargs)
+
+    firewall._make_request = answering  # type: ignore[method-assign]
+    resp = await tool(firewall).execute({"uuid": UUIDS[kind], "enabled": False})
+    assert resp["status"] == "error"
+    assert resp["structured"]["applied"] is False
+    assert applied == []
+
+
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+def test_toggle_schema_offers_enabled(kind: str, tool: Any) -> None:
+    assert tool.input_schema["properties"]["enabled"]["type"] == "boolean"
+    assert "enabled" not in tool.input_schema["required"]

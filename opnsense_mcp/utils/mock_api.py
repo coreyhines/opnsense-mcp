@@ -237,6 +237,22 @@ class MockOPNsenseClient:
 
         return None
 
+    @staticmethod
+    def _toggle_shaper_row(rows: list[dict[str, Any]], endpoint: str) -> dict[str, Any]:
+        """Answer ``toggle_<kind>/<uuid>[/<0|1>]`` as OPNsense's toggleBase does."""
+        uuid_val, _, wanted = (
+            endpoint.split("/toggle_", 1)[1].partition("/")[2].partition("/")
+        )
+        row = next((r for r in rows if r.get("uuid") == uuid_val), None)
+        if row is None:
+            return {"result": "failed"}
+        before = str(row.get("enabled", "1"))
+        row["enabled"] = wanted or ("0" if before == "1" else "1")
+        return {
+            "result": "Enabled" if row["enabled"] == "1" else "Disabled",
+            "changed": row["enabled"] != before,
+        }
+
     def _handle_pipe_action(
         self,
         action: str,
@@ -302,12 +318,7 @@ class MockOPNsenseClient:
             return {"status": "ok"}
 
         if action == "toggle_pipe":
-            uuid_val = endpoint.rsplit("/", 1)[-1]
-            row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
-            if row_ref:
-                current = row_ref.get("enabled", "1")
-                row_ref["enabled"] = "0" if current == "1" else "1"
-            return {"status": "ok", "enabled": row_ref["enabled"] if row_ref else "1"}
+            return self._toggle_shaper_row(rows, endpoint)
 
         return {"status": "ok"}
 
@@ -376,12 +387,7 @@ class MockOPNsenseClient:
             return {"status": "ok"}
 
         if action == "toggle_queue":
-            uuid_val = endpoint.rsplit("/", 1)[-1]
-            row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
-            if row_ref:
-                current = row_ref.get("enabled", "1")
-                row_ref["enabled"] = "0" if current == "1" else "1"
-            return {"status": "ok", "enabled": row_ref["enabled"] if row_ref else "1"}
+            return self._toggle_shaper_row(rows, endpoint)
 
         return {"status": "ok"}
 
@@ -457,12 +463,7 @@ class MockOPNsenseClient:
             return {"status": "ok"}
 
         if action == "toggle_rule":
-            uuid_val = endpoint.rsplit("/", 1)[-1]
-            row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
-            if row_ref:
-                current = row_ref.get("enabled", "1")
-                row_ref["enabled"] = "0" if current == "1" else "1"
-            return {"status": "ok", "enabled": row_ref["enabled"] if row_ref else "1"}
+            return self._toggle_shaper_row(rows, endpoint)
 
         return {"status": "ok"}
 

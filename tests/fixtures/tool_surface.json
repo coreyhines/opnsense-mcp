@@ -3577,6 +3577,10 @@
           "default": true,
           "type": "boolean"
         },
+        "enabled": {
+          "description": "Target state. Omitted, the current state is flipped.",
+          "type": "boolean"
+        },
         "uuid": {
           "type": "string"
         }
@@ -3595,6 +3599,10 @@
           "default": true,
           "type": "boolean"
         },
+        "enabled": {
+          "description": "Target state. Omitted, the current state is flipped.",
+          "type": "boolean"
+        },
         "uuid": {
           "type": "string"
         }
@@ -3611,6 +3619,10 @@
       "properties": {
         "apply": {
           "default": true,
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Target state. Omitted, the current state is flipped.",
           "type": "boolean"
         },
         "uuid": {

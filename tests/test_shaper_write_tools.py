@@ -87,7 +87,7 @@ async def test_toggle_shaper_pipe(mock_client: MockOPNsenseClient) -> None:
     tool = ToggleShaperPipeTool(mock_client)
     resp = await tool.execute({"uuid": DOWNLOAD_PIPE, "apply": False})
     assert resp["status"] == TOOL_STATUS_SUCCESS
-    assert resp["structured"]["api_result"]["status"] == "ok"
+    assert resp["structured"]["enabled"] is False
 
 
 @pytest.mark.asyncio

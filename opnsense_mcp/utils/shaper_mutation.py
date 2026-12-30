@@ -30,7 +30,12 @@ from opnsense_mcp.utils.shaper_snapshot_store import (
     build_restore_plan,
     capture_snapshot,
 )
-from opnsense_mcp.utils.shaper_types import TOOL_STATUS_SUCCESS, TOOL_STATUS_WARNING
+from opnsense_mcp.utils.shaper_types import (
+    TOOL_STATUS_ERROR,
+    TOOL_STATUS_SUCCESS,
+    TOOL_STATUS_WARNING,
+    make_tool_response,
+)
 from opnsense_mcp.utils.shaper_write_helpers import (
     build_mutation_response,
     pending_apply_fields,
@@ -44,6 +49,11 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 ClientT = "OPNsenseClient | MockOPNsenseClient"
+
+TOGGLE_ENABLED_SCHEMA: dict[str, Any] = {
+    "type": "boolean",
+    "description": "Target state. Omitted, the current state is flipped.",
+}
 
 
 async def _search_rows(client: ClientT, path: str) -> list[dict[str, Any]]:
@@ -526,6 +536,92 @@ async def finish_mutation(
         snapshot_id=snapshot_id,
         hints=all_hints or None,
         status=final_status,
+    )
+
+
+def _requested_enabled(params: dict[str, Any]) -> bool | None:
+    """The target state a toggle was given; ``None`` means flip.
+
+    ``bool("false")`` is true, so a string is read by its text, and anything
+    that is not clearly on or off is refused rather than guessed.
+    """
+    raw = params.get("enabled")
+    if raw is None:
+        return None
+    text = str(raw).strip().lower()
+    if text in {"1", "true"}:
+        return True
+    if text in {"0", "false"}:
+        return False
+    raise ValueError(f"enabled must be true or false, not {raw!r}")
+
+
+async def toggle_shaper_resource(
+    client: ClientT, resource: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Enable, disable or flip one pipe, queue or rule.
+
+    The resulting state comes from the answer, ``{"result": "Enabled" |
+    "Disabled", "changed": bool}``. Any other answer, or a state that is not
+    the requested one, is an error and nothing is applied.
+    """
+    uuid = str(params.get("uuid") or "").strip()
+    if not client or not uuid:
+        return make_tool_response(
+            status=TOOL_STATUS_ERROR,
+            structured={"error": "client and uuid required"},
+            summary="**Error:** Client and `uuid` required.",
+        )
+    try:
+        wanted = _requested_enabled(params)
+    except ValueError as exc:
+        return make_tool_response(
+            status=TOOL_STATUS_ERROR,
+            structured={"error": str(exc)},
+            summary=f"**Error:** {exc}.",
+        )
+    endpoint = f"/trafficshaper/settings/toggle_{resource}/{uuid}"
+    if wanted is not None:
+        endpoint = f"{endpoint}/{int(wanted)}"
+    try:
+        snapshot_id = await capture_pre_mutation_snapshot(
+            client, description=f"Before toggle {resource} {uuid}"
+        )
+        result = await client._make_request("POST", endpoint)
+    except Exception as exc:
+        logger.exception("Failed to toggle shaper %s", resource)
+        return make_tool_response(
+            status=TOOL_STATUS_ERROR,
+            structured={"error": str(exc)},
+            summary=f"**Error:** Failed to toggle {resource} — {exc}",
+        )
+    ok, detail = shaper_api_result_ok(result)
+    answer = result if isinstance(result, dict) else {}
+    enabled = {"Enabled": True, "Disabled": False}.get(str(answer.get("result")))
+    if not ok or enabled is None or wanted not in (None, enabled):
+        msg = detail or f"unexpected answer {result!r}"
+        return make_tool_response(
+            status=TOOL_STATUS_ERROR,
+            structured={"error": msg, "api_result": result, "applied": False},
+            summary=f"**Error:** Failed to toggle {resource} — {msg}",
+            snapshot_id=snapshot_id,
+        )
+    changed = bool(answer.get("changed"))
+    state = "enabled" if enabled else "disabled"
+    return await finish_mutation(
+        client,
+        snapshot_id=snapshot_id,
+        apply=bool(params.get("apply", True)),
+        summary=(
+            f"**{resource.capitalize()}** `{uuid}` is "
+            f"{state if changed else f'already {state}'}."
+        ),
+        structured={
+            "uuid": uuid,
+            "enabled": enabled,
+            "changed": changed,
+            "api_result": result,
+        },
     )
 
 

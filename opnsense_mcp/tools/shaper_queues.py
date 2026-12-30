@@ -12,11 +12,13 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_queues,
 )
 from opnsense_mcp.utils.shaper_mutation import (
+    TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
     finish_mutation,
     load_pipe_queue_rule_rows,
     mutation_snapshot_for_tool,
     pipe_description_map,
+    toggle_shaper_resource,
 )
 from opnsense_mcp.utils.shaper_normalize import normalize_queue
 from opnsense_mcp.utils.shaper_serialize import (
@@ -474,6 +476,7 @@ class ToggleShaperQueueTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
+            "enabled": TOGGLE_ENABLED_SCHEMA,
             "apply": {
                 "type": "boolean",
                 "default": True,
@@ -486,41 +489,7 @@ class ToggleShaperQueueTool:
         self.client = client
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        params = params or {}
-        uuid = str(params.get("uuid") or "").strip()
-        apply = bool(params.get("apply", True))
-        if not self.client or not uuid:
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": "client and uuid required"},
-                summary="**Error:** Client and `uuid` required.",
-            )
-        try:
-            snapshot_id = await capture_pre_mutation_snapshot(
-                self.client, description=f"Before toggle queue {uuid}"
-            )
-            result = await self.client._make_request(
-                "POST", f"/trafficshaper/settings/toggle_queue/{uuid}"
-            )
-            rejected = _failed_write_response(
-                result, action="toggle queue", snapshot_id=snapshot_id
-            )
-            if rejected is not None:
-                return rejected
-        except Exception as exc:
-            logger.exception("Failed to toggle shaper queue")
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": str(exc)},
-                summary=f"**Error:** Failed to toggle queue — {exc}",
-            )
-        return await finish_mutation(
-            self.client,
-            snapshot_id=snapshot_id,
-            apply=apply,
-            summary=f"**Toggled queue** `{uuid}` (enabled={result.get('enabled')}).",
-            structured={"uuid": uuid, "api_result": result},
-        )
+        return await toggle_shaper_resource(self.client, "queue", params or {})
 
 
 class DeleteShaperQueueTool:

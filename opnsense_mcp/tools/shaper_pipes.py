@@ -11,9 +11,11 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_pipes,
 )
 from opnsense_mcp.utils.shaper_mutation import (
+    TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
     finish_mutation,
     mutation_snapshot_for_tool,
+    toggle_shaper_resource,
 )
 from opnsense_mcp.utils.shaper_normalize import normalize_pipe
 from opnsense_mcp.utils.shaper_serialize import (
@@ -505,6 +507,7 @@ class ToggleShaperPipeTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
+            "enabled": TOGGLE_ENABLED_SCHEMA,
             "apply": {"type": "boolean", "default": True},
         },
         "required": ["uuid"],
@@ -514,42 +517,7 @@ class ToggleShaperPipeTool:
         self.client = client
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        params = params or {}
-        uuid = str(params.get("uuid") or "").strip()
-        apply = bool(params.get("apply", True))
-        if not self.client or not uuid:
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": "client and uuid required"},
-                summary="**Error:** Client and `uuid` required.",
-            )
-        try:
-            snapshot_id = await capture_pre_mutation_snapshot(
-                self.client, description=f"Before toggle pipe {uuid}"
-            )
-            result = await self.client._make_request(
-                "POST",
-                f"/trafficshaper/settings/toggle_pipe/{uuid}",
-            )
-            rejected = _failed_write_response(
-                result, action="toggle pipe", snapshot_id=snapshot_id
-            )
-            if rejected is not None:
-                return rejected
-        except Exception as exc:
-            logger.exception("Failed to toggle shaper pipe")
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": str(exc)},
-                summary=f"**Error:** Failed to toggle pipe — {exc}",
-            )
-        return await finish_mutation(
-            self.client,
-            snapshot_id=snapshot_id,
-            apply=apply,
-            summary=f"**Toggled pipe** `{uuid}` (enabled={result.get('enabled')}).",
-            structured={"uuid": uuid, "api_result": result},
-        )
+        return await toggle_shaper_resource(self.client, "pipe", params or {})
 
 
 class DeleteShaperPipeTool:
