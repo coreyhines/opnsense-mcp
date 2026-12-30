@@ -289,7 +289,9 @@ class RestoreShaperSnapshotTool:
                 )
             # A lost answer does not say whether the firewall saved that step.
             pending = True if results else None
-            if isinstance(exc, (APIError, TimeoutError)):
+            # cake_request() wraps the client's error.
+            causes = (exc, exc.__cause__)
+            if any(isinstance(cause, (APIError, TimeoutError)) for cause in causes):
                 hint = f" The step that failed may be saved all the same.{hint}"
             elif not results:
                 pending = False

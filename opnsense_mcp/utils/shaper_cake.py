@@ -760,19 +760,37 @@ async def verify_runtime(
     None is for a write that is not about CAKE: then it is every pipe, and an entry
     on a disabled pipe is not expected to run.
     """
+    state = None
     try:
         state = await read_state(client)
-        status = await read_status(client)
-    except READ_ERRORS as exc:
+        return _compare_runtime(
+            state,
+            await read_status(client),
+            released=released,
+            check_subtick=check_subtick,
+            written=written or Written(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        # The write is done, so a damaged answer must not hide it either. Only
+        # settings that are missing mean that there is no plugin.
         logger.warning("CAKE apply could not be verified: %s", exc)
         return {
             "applied": False,
             "verification": "unverified",
-            "availability": unavailable(exc)[0],
+            "availability": unavailable(exc)[0] if state is None else CAKE_UNREADABLE,
             "reason": f"the running state could not be read: {exc}",
         }, ["Check it with action='cake_status'; the change may be live."]
 
-    written = written or Written()
+
+def _compare_runtime(
+    state: CakeState,
+    status: dict[str, Any],
+    *,
+    released: set[str] | None,
+    check_subtick: bool,
+    written: Written,
+) -> tuple[dict[str, Any], list[str]]:
+    """The comparison of :func:`verify_runtime`, on what was read."""
     problems = _stored_problems(state, written)
     off: set[str] = set()
     if released is None:

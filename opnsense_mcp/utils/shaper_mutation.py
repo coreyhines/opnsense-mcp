@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from ipaddress import ip_network
 from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
@@ -480,43 +481,94 @@ _MATCH_ANY: dict[str, tuple[Any, ...]] = {
     "interface": (),
     "interface2": (None, ""),
     "direction": (None, ""),
-    "proto": ("ip",),
-    "iplen": (None,),
     "dscp": (None, ""),
-    "source_port": (None, "", "any"),
-    "destination_port": (None, "", "any"),
 }
 
 
+def _port_range(term: str) -> tuple[int, int] | None:
+    """The ends of a numeric port or port range."""
+    low, _, high = term.partition("-")
+    if not low.isdigit() or not (high or low).isdigit():
+        return None
+    return int(low), int(high or low)
+
+
+def _within(inner: str, outer: str) -> bool:
+    """Whether one address or port term lies within another; equal counts."""
+    if inner == outer:
+        return True
+    ports = _port_range(inner), _port_range(outer)
+    if ports[0] and ports[1]:
+        return ports[1][0] <= ports[0][0] and ports[0][1] <= ports[1][1]
+    try:
+        nets = ip_network(inner, strict=False), ip_network(outer, strict=False)
+        return nets[0].subnet_of(nets[1])  # type: ignore[arg-type]
+    except (ValueError, TypeError):
+        # Not an address, or one IPv4 and one IPv6.
+        return False
+
+
+def _terms(value: Any) -> list[str]:
+    """The comma-separated terms of an address or port field."""
+    items = value if isinstance(value, list) else str(value or "").split(",")
+    return [str(item).strip() for item in items]
+
+
+def _all_within(inner: Any, outer: Any) -> bool:
+    """Whether every term of *inner* lies within a term of *outer*."""
+    wide = _terms(outer)
+    if wide in ([""], ["any"]):
+        return True
+    return all(any(_within(term, other) for other in wide) for term in _terms(inner))
+
+
 def _covers(rule: dict[str, Any], other: dict[str, Any]) -> bool:
-    """Whether *rule* matches all traffic *other* does, field by field."""
+    """Whether *rule* matches all traffic *other* does, as far as the fields tell.
+
+    Host names and aliases only count when they are the same on both sides.
+    """
     for name, wildcards in _MATCH_ANY.items():
         if rule.get(name) not in (other.get(name), *wildcards):
             return False
+    # tcp covers tcp_ack and tcp_ack_not.
+    proto, narrower = str(rule.get("proto")), str(other.get("proto"))
+    if proto != "ip" and narrower != proto and not narrower.startswith(f"{proto}_"):
+        return False
+    # The generated rule says "iplen 1-N".
+    if rule.get("iplen") and rule["iplen"] < (other.get("iplen") or 65536):
+        return False
     for name in ("source", "destination"):
         negated = f"{name}_not"
-        same = (rule.get(name), rule.get(negated)) == (
-            other.get(name),
-            other.get(negated),
-        )
-        if not same and (rule.get(name) != "any" or rule.get(negated)):
+        if rule.get(negated) or other.get(negated):
+            same = (rule.get(name), rule.get(negated)) == (
+                other.get(name),
+                other.get(negated),
+            )
+            if not same and (rule.get(name) != "any" or rule.get(negated)):
+                return False
+        elif not _all_within(other.get(name), rule.get(name)):
+            return False
+        if not _all_within(other.get(f"{name}_port"), rule.get(f"{name}_port")):
             return False
     return True
 
 
 def rules_ahead(
-    restored: list[dict[str, Any]], live: list[dict[str, Any]]
+    restored: list[dict[str, Any]], live: list[dict[str, Any]], targets: set[str]
 ) -> list[dict[str, str]]:
     """Rules not in a snapshot that take the traffic of one that is.
 
-    Both arguments are rows of ``search_rules``. Until 1.4.0 a restore gave a
-    deleted chain new uuids. Restoring the same snapshot again adds the old chain
-    beside that copy, whose rule has the same match and sequence and can come
-    first. With equal sequences the order is not known here, so both count.
+    *restored* and *live* are rows of ``search_rules``, *targets* the pipes and
+    queues in use: OPNsense generates no rule for one that is off.
+
+    Until 1.4.0 a restore gave a deleted chain new uuids. Restoring the same
+    snapshot again adds the old chain beside that copy, whose rule has the same
+    match and sequence and can come first. With equal sequences the order is not
+    known here, so both count.
     """
     uuids = {str(row.get("uuid") or "") for row in restored}
     rules: list[dict[str, Any]] = [dict(normalize_rule(row)) for row in live]
-    rules = [rule for rule in rules if rule["enabled"]]
+    rules = [r for r in rules if r["enabled"] and r["target_uuid"] in targets]
     return [
         {"rule": extra["uuid"], "restored_rule": rule["uuid"]}
         for rule in rules
@@ -539,14 +591,23 @@ async def beside_snapshot(
     """
     try:
         extra = await plan_orphan_removal(client, snapshot)
-        _pipes, _queues, live = await load_pipe_queue_rule_rows(client)
+        pipes, queues, live = await load_pipe_queue_rule_rows(client)
+        restored = list(snapshot.get("search_rules") or [])
+        if not set(_row_uuids(restored)) <= set(_row_uuids(live)):
+            raise RuntimeError("a restored rule is missing")
+        targets = {p["uuid"] for p in map(normalize_pipe, pipes) if p["enabled"]}
+        targets |= {
+            q["uuid"]
+            for q in map(normalize_queue, queues)
+            if q["enabled"] and q["pipe_uuid"] in targets
+        }
+        ahead = rules_ahead(restored, live, targets)
     except Exception:  # noqa: BLE001
         logger.exception("Could not read the shaper after a restore")
         return {"not_in_snapshot": None, "rules_ahead": None}, (
             "The restored rules could not be read back, so whether another rule "
             "takes their traffic is not known."
         )
-    ahead = rules_ahead(list(snapshot.get("search_rules") or []), live)
     fields = {
         "not_in_snapshot": {kind: uuids for kind, uuids in extra.items() if uuids},
         "rules_ahead": ahead,

@@ -212,6 +212,13 @@ async def test_a_copy_left_by_1_4_0_is_reported(firewall: ShaperFirewall) -> Non
         ({"enabled": "0"}, False),
         ({"interface": "opt9"}, False),
         ({"source": "192.0.2.77"}, False),
+        ({"iplen": "1600"}, True),
+        ({"iplen": "64"}, False),
+        ({"src_port": "1000-65535"}, True),
+        ({"src_port": "2000-65535"}, False),
+        ({"destination": "203.0.113.0/23,2001:db8::/16"}, True),
+        ({"destination": "203.0.113.0/23"}, False),
+        ({"proto": "udp"}, False),
     ],
     ids=str,
 )
@@ -222,10 +229,65 @@ async def test_which_rules_take_the_traffic_of_a_restored_one(
     old = {**rule, "uuid": RULE}
     new = {**rule, "uuid": NEW_RULE, "target": NEW_QUEUE, **change}
 
-    found = rules_ahead([old], [old, new])
+    targets = {QUEUE, NEW_QUEUE}
+    found = rules_ahead([old], [old, new], targets)
 
     assert found == ([{"rule": NEW_RULE, "restored_rule": RULE}] if ahead else [])
-    assert rules_ahead([old], [old, {**new, "target": old["target"]}]) == []
+    same = {**new, "target": old["target"]}
+    assert rules_ahead([old], [old, same], targets) == []
+    # ipfw.conf leaves out a rule whose queue or pipe is off.
+    assert rules_ahead([old], [old, new], {QUEUE}) == []
+
+
+@pytest.mark.parametrize("kind", ["pipes", "queues"])
+async def test_a_copy_that_is_turned_off_takes_nothing(
+    firewall: ShaperFirewall, kind: str
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    _restored_by_1_4_0(firewall)
+    for uuid in (SECOND, NEW_QUEUE):
+        if uuid in getattr(firewall, kind):
+            getattr(firewall, kind)[uuid]["enabled"] = "0"
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["structured"]["rules_ahead"] == []
+    assert result["structured"]["applied"] is True, result
+
+
+@pytest.mark.parametrize("rows", [[None], []], ids=["damaged", "empty"])
+async def test_rules_that_cannot_be_read_back_are_not_applied(
+    firewall: ShaperFirewall, monkeypatch: pytest.MonkeyPatch, rows: list[Any]
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    send = firewall._make_request
+
+    async def answer(method: str, endpoint: str, *args: Any, **kwargs: Any) -> Any:
+        if firewall.shaper.reconfigures == 0 and firewall.writes():
+            if endpoint.endswith("/search_rules"):
+                return {"rows": rows, "total": len(rows)}
+        return await send(method, endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(firewall, "_make_request", answer)
+    result = await restore(firewall, snapshot_id)
+
+    assert result["structured"]["applied"] is False
+    assert result["structured"]["rules_ahead"] is None
+
+
+async def test_a_lost_answer_to_a_first_cake_write_is_not_called_nothing(
+    firewall: ShaperFirewall,
+) -> None:
+    for kind in (firewall.entries, firewall.rules, firewall.queues, firewall.pipes):
+        kind.clear()
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.general["release_us"] = "500"
+    firewall.http_errors = {"/cake/settings/set": 504}
+
+    failed = await restore(firewall, snapshot_id)
+
+    assert failed["status"] == "error"
+    assert failed["structured"]["pending_changes"] is None
 
 
 async def test_a_restore_that_deletes_still_names_the_pipes_as_unchecked(

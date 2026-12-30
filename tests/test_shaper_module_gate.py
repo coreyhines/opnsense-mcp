@@ -16,6 +16,7 @@ import pytest
 from opnsense_mcp.fastmcp_server import build_shaper_tools
 from opnsense_mcp.utils import shaper_snapshot_store as store
 from opnsense_mcp.utils import shaper_write_helpers
+from opnsense_mcp.utils.api import RequestError
 from opnsense_mcp.utils.registry import build_tools
 from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
 from opnsense_mcp.utils.tool_groups import build_groups
@@ -606,6 +607,31 @@ async def test_a_plain_write_with_cake_intact_is_applied(
 
     assert done["structured"]["applied"] is True, done
     assert done["structured"]["cake_verification"]["verification"] == "confirmed"
+
+
+@pytest.mark.parametrize("damage", ["status-404", "rows", "warnings"])
+async def test_an_unreadable_check_after_the_write_is_not_applied(
+    firewall: ShaperFirewall, monkeypatch: pytest.MonkeyPatch, damage: str
+) -> None:
+    """The write is done by then, so nothing may raise or pass for no plugin."""
+    send = firewall._make_request
+
+    async def answer(method: str, endpoint: str, *args: Any, **kwargs: Any) -> Any:
+        if firewall.shaper.reconfigures:
+            if damage == "status-404" and endpoint == "/cake/service/status":
+                raise RequestError("HTTP 404: Endpoint not found")
+            if damage == "rows" and endpoint.endswith("/search_pipes"):
+                return {"rows": [None], "total": 1}
+            if damage == "warnings" and endpoint == "/cake/service/status":
+                return {**firewall._status(), "warnings": True}
+        return await send(method, endpoint, *args, **kwargs)
+
+    monkeypatch.setattr(firewall, "_make_request", answer)
+    done = await call(firewall, "update_rule", uuid=RULE, sequence=9)
+
+    assert done["status"] == "warning"
+    assert done["structured"]["applied"] is False
+    assert done["structured"]["cake_verification"]["verification"] == "unverified"
 
 
 async def test_a_mask_that_takes_cake_off_is_not_applied(
