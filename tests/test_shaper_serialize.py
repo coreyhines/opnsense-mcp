@@ -247,10 +247,12 @@ def test_serialize_rule_direction_is_enum_dict():
     assert payload["direction"]["out"]["selected"] == 0
 
 
-def test_serialize_rule_none_source_port_is_empty_string():
+def test_serialize_rule_without_ports_posts_any():
     flat = normalize_rule(load("search_rules.json")["rows"][0])
+    flat["source_port"] = flat["destination_port"] = None
     payload = serialize_rule(flat, TARGET_DESCRIPTIONS)
-    assert payload["source_port"] == ""
+    assert payload["src_port"] == payload["dst_port"] == "any"
+    assert not {"source_port", "destination_port"} & set(payload)
 
 
 def test_serialize_rule_sequence_is_string():

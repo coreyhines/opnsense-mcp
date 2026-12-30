@@ -413,3 +413,56 @@ async def test_restore_puts_back_multi_value_fields(firewall: FakeFirewall) -> N
     )
     assert resp["status"] == "success", resp
     assert firewall.nodes["rule"][RULE] == STORED["rule"]
+
+
+# --- 3. rule ports --------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_rule_reads_report_the_stored_ports(firewall: FakeFirewall) -> None:
+    got = await GetShaperRuleTool(firewall).execute({"uuid": RULE})
+    listed = await ListShaperRulesTool(firewall).execute({})
+    for rule in (got["structured"]["rule"], listed["structured"]["rules"][0]):
+        assert rule["source_port"] == "1024-65535"
+        assert rule["destination_port"] == "https"
+
+
+@pytest.mark.asyncio
+async def test_restore_puts_back_changed_ports(firewall: FakeFirewall) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"][RULE] |= {"src_port": "any", "dst_port": "22"}
+    await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "apply": False}
+    )
+    assert firewall.nodes["rule"][RULE] == STORED["rule"]
+
+
+@pytest.mark.asyncio
+async def test_restore_recreates_a_deleted_rule_with_its_ports(
+    firewall: FakeFirewall,
+) -> None:
+    """Recreated without its ports, the rule matches every port."""
+    tool = DeleteShaperRuleTool(firewall)
+    token = (await tool.execute({"uuid": RULE}))["structured"]["confirm_token"]
+    deleted = await tool.execute({"uuid": RULE, "confirm": token, "apply": False})
+    assert firewall.nodes["rule"] == {}
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": deleted["snapshot_id"], "apply": False}
+    )
+    assert resp["status"] == "success", resp
+    (rule,) = firewall.nodes["rule"].values()
+    for field in ("src_port", "dst_port", "dscp", "source", "destination"):
+        assert rule[field] == STORED["rule"][field]
+
+
+@pytest.mark.asyncio
+async def test_a_new_rule_without_ports_matches_any_port(
+    firewall: FakeFirewall,
+) -> None:
+    """``src_port`` and ``dst_port`` are required, so a blank is refused."""
+    resp = await AddShaperRuleTool(firewall).execute(
+        {"description": "r", "interface": "wan", "target_uuid": QUEUE, "apply": False}
+    )
+    assert resp["status"] == "success", resp
+    rule = firewall.nodes["rule"][resp["structured"]["rule"]["uuid"]]
+    assert (rule["src_port"], rule["dst_port"]) == ("any", "any")

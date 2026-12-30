@@ -119,9 +119,9 @@ RULE_WIRE_NAMES: dict[str, str] = {
     "proto": "proto",
     "direction": "direction",
     "source": "source",
-    "source_port": "source_port",
+    "source_port": "src_port",
     "destination": "destination",
-    "destination_port": "destination_port",
+    "destination_port": "dst_port",
     "dscp": "dscp",
     "target_uuid": "target",
 }
@@ -378,9 +378,10 @@ def serialize_rule(
         DIRECTION_OPTIONS, flat.get("direction", ""), template.get("direction")
     )
     payload["source"] = flat.get("source", "any")
-    payload["source_port"] = flat.get("source_port") or ""
+    # Both ports are required by the model, so "no port" is "any", not a blank.
+    payload["src_port"] = flat.get("source_port") or "any"
     payload["destination"] = flat.get("destination", "any")
-    payload["destination_port"] = flat.get("destination_port") or ""
+    payload["dst_port"] = flat.get("destination_port") or "any"
     payload["dscp"] = flat.get("dscp") or ""
     payload["target"] = _enum_field(
         target_descriptions, flat.get("target_uuid", ""), template.get("target")

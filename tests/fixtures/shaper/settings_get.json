@@ -135,9 +135,9 @@
           "out": {"selected": 0, "value": "out"}
         },
         "source": "any",
-        "source_port": "",
+        "src_port": "any",
         "destination": "any",
-        "destination_port": "",
+        "dst_port": "any",
         "dscp": {},
         "target": {
           "84c6c7d8-1234-5678-abcd-000000000003": {"selected": 1, "value": "Download queue"},
@@ -164,9 +164,9 @@
           "out": {"selected": 1, "value": "out"}
         },
         "source": "any",
-        "source_port": "",
+        "src_port": "any",
         "destination": "any",
-        "destination_port": "",
+        "dst_port": "any",
         "dscp": {},
         "target": {
           "84c6c7d8-1234-5678-abcd-000000000003": {"selected": 0, "value": "Download queue"},

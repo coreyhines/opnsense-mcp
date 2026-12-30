@@ -154,9 +154,9 @@ def normalize_rule(row: dict[str, Any]) -> FlatShaperRule:
         # where `list_rules` returned 'any' -- the same field in two shapes
         # depending on which action a caller happened to use.
         source=selected_values(row.get("source", "any")) or "any",
-        source_port=_resolve_optional_str(row.get("source_port", "")),
+        source_port=_resolve_optional_str(row.get("src_port", "")),
         destination=selected_values(row.get("destination", "any")) or "any",
-        destination_port=_resolve_optional_str(row.get("destination_port", "")),
+        destination_port=_resolve_optional_str(row.get("dst_port", "")),
         dscp=selected_values(row.get("dscp", "")) or None,
         target_uuid=_resolve_str_or_enum(row.get("target", "")),
         sequence=_parse_required_int(row.get("sequence")),
