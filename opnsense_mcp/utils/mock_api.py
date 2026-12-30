@@ -140,14 +140,20 @@ class MockOPNsenseClient:
         """Slice search rows using OPNsense ``current`` / ``rowCount`` pagination."""
         total = len(all_rows)
         if not payload:
-            return {"rows": all_rows, "rowCount": total}
+            return {"rows": all_rows, "rowCount": total, "total": total, "current": 1}
         row_count = int(payload.get("rowCount", 50))
         current = int(payload.get("current", 1))
         if row_count == -1:
-            return {"rows": all_rows, "rowCount": total}
+            return {"rows": all_rows, "rowCount": total, "total": total, "current": 1}
         start = max(0, (current - 1) * row_count)
         end = start + row_count
-        return {"rows": all_rows[start:end], "rowCount": total}
+        page = all_rows[start:end]
+        return {
+            "rows": page,
+            "rowCount": len(page),
+            "total": total,
+            "current": current,
+        }
 
     def _traffic_shaper_mock(
         self,

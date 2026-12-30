@@ -37,13 +37,16 @@ from opnsense_mcp.tools.shaper_rules import (
     ToggleShaperRuleTool,
 )
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
-from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
+from opnsense_mcp.utils.shaper_mutation import (
+    capture_pre_mutation_snapshot,
+    plan_orphan_removal,
+)
 from opnsense_mcp.utils.shaper_normalize import normalize_rule
 from opnsense_mcp.utils.shaper_serialize import (
     flatten_gui_post_body,
     merge_flat_into_rule_api_post,
 )
-from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots
+from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots, get_snapshot
 
 PIPE = "11111111-1111-4111-8111-111111111111"
 QUEUE = "22222222-2222-4222-8222-222222222222"
@@ -228,7 +231,14 @@ class FakeFirewall:
                 {"uuid": uuid, **node, "%origin": "label"}
                 for uuid, node in self.nodes[kind].items()
             ]
-            return {"rows": rows, "rowCount": len(rows), "total": len(rows)}
+            size, current = kwargs["json"]["rowCount"], kwargs["json"]["current"]
+            page = rows[size * (current - 1) :][:size]
+            return {
+                "rows": page,
+                "rowCount": len(page),
+                "total": len(rows),
+                "current": current,
+            }
         if parts[2] == "get":
             tree = {
                 f"{k}s": {k: {uuid: self._get(k, uuid) for uuid in self.nodes[k]}}
@@ -787,3 +797,25 @@ async def test_an_unreadable_boolean_is_refused_before_any_write(
         assert resp["status"] == "error", tool
         assert flag in resp["structured"]["error"], tool
     assert firewall.writes == []
+
+
+# --- 8. more than one page of rows ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [50, 51, 120])
+async def test_lists_and_snapshots_hold_every_row(
+    firewall: FakeFirewall, count: int
+) -> None:
+    """``rowCount`` counts the page and ``total`` the table. A snapshot cut at
+    one page made ``remove_orphans`` plan to delete the rows it lacked."""
+    late = {f"rule-{i}": dict(STORED["rule"]) for i in range(count - 1)}
+    firewall.nodes["rule"] |= late
+    listed = await ListShaperRulesTool(firewall).execute({})
+    assert listed["structured"]["count"] == count
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    snapshot = get_snapshot(snapshot_id)
+    assert snapshot is not None
+    assert {r["uuid"] for r in snapshot["search_rules"]} == {RULE, *late}
+    plan = await plan_orphan_removal(firewall, snapshot)
+    assert plan == {"rules": [], "queues": [], "pipes": []}

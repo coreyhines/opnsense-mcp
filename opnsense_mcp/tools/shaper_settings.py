@@ -72,7 +72,6 @@ async def fetch_shaper_search_rows(
     page_size = max(1, min(int(row_count), MAX_SHAPER_SEARCH_ROW_COUNT))
     current = 1
     all_rows: list[dict[str, Any]] = []
-    total: int | None = None
 
     while True:
         resp = await client._make_request(
@@ -84,9 +83,8 @@ async def fetch_shaper_search_rows(
         all_rows.extend(rows)
         if not fetch_all:
             return all_rows
-        total_raw = resp.get("rowCount")
-        total = int(total_raw) if total_raw is not None else len(all_rows)
-        if len(all_rows) >= total or not rows:
+        # ``rowCount`` in the answer counts this page; ``total`` is every row.
+        if not rows or len(all_rows) >= int(resp.get("total") or 0):
             break
         current += 1
 

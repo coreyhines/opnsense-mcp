@@ -16,8 +16,9 @@ from opnsense_mcp.tools.shaper_settings import (
 class _PagingMockClient:
     """Minimal client that slices rows by current/rowCount."""
 
-    def __init__(self, rows: list[dict[str, object]]) -> None:
+    def __init__(self, rows: list[dict[str, object]], total: int = 0) -> None:
         self.rows = rows
+        self.total = total
         self.calls: list[dict[str, int]] = []
 
     async def _make_request(
@@ -33,7 +34,12 @@ class _PagingMockClient:
         row_count = int(body.get("rowCount", DEFAULT_SHAPER_SEARCH_ROW_COUNT))
         start = max(0, (current - 1) * row_count)
         page = self.rows[start : start + row_count]
-        return {"rows": page, "rowCount": len(self.rows)}
+        return {
+            "rows": page,
+            "rowCount": len(page),
+            "total": self.total or len(self.rows),
+            "current": current,
+        }
 
 
 def test_parse_shaper_search_options_defaults() -> None:
@@ -66,6 +72,17 @@ async def test_fetch_shaper_search_rows_paginates_until_complete() -> None:
     assert len(client.calls) == 3
     assert client.calls[0]["current"] == 1
     assert client.calls[-1]["current"] == 3
+
+
+@pytest.mark.asyncio
+async def test_fetch_shaper_search_rows_stops_at_an_empty_page() -> None:
+    """Rows deleted between two pages leave ``total`` out of reach."""
+    client = _PagingMockClient([{"uuid": f"pipe-{i}"} for i in range(60)], total=75)
+    fetched = await fetch_shaper_search_rows(
+        client, "/trafficshaper/settings/search_pipes", row_count=50
+    )
+    assert len(fetched) == 60
+    assert len(client.calls) == 3
 
 
 @pytest.mark.asyncio
