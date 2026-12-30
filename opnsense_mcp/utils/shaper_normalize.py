@@ -37,6 +37,23 @@ def selected_enum(field: dict[str, Any]) -> str:
     return ""
 
 
+def selected_values(field: Any) -> str:
+    """Every selected key of a multi-value field, comma-joined.
+
+    A rule's ``dscp`` (Multiple) and ``source``/``destination`` (AsList) can
+    hold several values. ``get_rule`` renders them as a selection map and
+    ``search_rules`` as the comma-joined string, which is also the form
+    ``set_rule`` stores.
+    """
+    if isinstance(field, dict):
+        return ",".join(
+            key
+            for key, meta in field.items()
+            if key and isinstance(meta, dict) and parse_boolish(meta.get("selected"))
+        )
+    return field if isinstance(field, str) else ""
+
+
 def selected_bandwidth_metric(field: Any) -> str:
     """Extract bandwidth metric from GUI enum dict or return string directly."""
     if isinstance(field, str):
@@ -121,7 +138,6 @@ def normalize_queue(row: dict[str, Any]) -> FlatShaperQueue:
 def normalize_rule(row: dict[str, Any]) -> FlatShaperRule:
     """Normalize one rule row (search or settings/get format) to :class:`FlatShaperRule`."""
     interface2_raw = row.get("interface2", "")
-    dscp_raw = row.get("dscp", "")
 
     return FlatShaperRule(
         uuid=row.get("uuid", ""),
@@ -137,13 +153,11 @@ def normalize_rule(row: dict[str, Any]) -> FlatShaperRule:
         # through raw meant `settings` returned {'any': {'selected': 1, ...}}
         # where `list_rules` returned 'any' -- the same field in two shapes
         # depending on which action a caller happened to use.
-        source=_resolve_str_or_enum(row.get("source", "any")) or "any",
+        source=selected_values(row.get("source", "any")) or "any",
         source_port=_resolve_optional_str(row.get("source_port", "")),
-        destination=_resolve_str_or_enum(row.get("destination", "any")) or "any",
+        destination=selected_values(row.get("destination", "any")) or "any",
         destination_port=_resolve_optional_str(row.get("destination_port", "")),
-        dscp=_resolve_optional_str(dscp_raw)
-        if not isinstance(dscp_raw, dict)
-        else (selected_enum(dscp_raw) or None),
+        dscp=selected_values(row.get("dscp", "")) or None,
         target_uuid=_resolve_str_or_enum(row.get("target", "")),
         sequence=_parse_required_int(row.get("sequence")),
     )

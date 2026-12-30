@@ -32,6 +32,7 @@ from opnsense_mcp.tools.shaper_rules import (
 )
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
 from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
+from opnsense_mcp.utils.shaper_serialize import flatten_gui_post_body
 from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots
 
 PIPE = "11111111-1111-4111-8111-111111111111"
@@ -352,3 +353,63 @@ async def test_toggle_answer_that_is_not_the_asked_state_is_an_error(
 def test_toggle_schema_offers_enabled(kind: str, tool: Any) -> None:
     assert tool.input_schema["properties"]["enabled"]["type"] == "boolean"
     assert "enabled" not in tool.input_schema["required"]
+
+
+# --- 2. updates keep every other field ----------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "tool", "change", "wire"),
+    [
+        ("pipe", SetShaperPipeTool, {"bandwidth": 900}, {"bandwidth": "900"}),
+        ("pipe", SetShaperPipeTool, {"scheduler": ""}, {"scheduler": ""}),
+        ("queue", SetShaperQueueTool, {"weight": 10}, {"weight": "10"}),
+        ("rule", SetShaperRuleTool, {"description": "new"}, {"description": "new"}),
+        ("rule", SetShaperRuleTool, {"direction": "out"}, {"direction": "out"}),
+        ("rule", SetShaperRuleTool, {"target_uuid": PIPE}, {"target": PIPE}),
+        ("rule", SetShaperRuleTool, {"enabled": False}, {"enabled": "0"}),
+    ],
+)
+async def test_update_changes_only_what_was_asked(
+    firewall: FakeFirewall,
+    kind: str,
+    tool: Any,
+    change: dict[str, Any],
+    wire: dict[str, str],
+) -> None:
+    resp = await tool(firewall).execute({"uuid": UUIDS[kind], "apply": False, **change})
+    assert resp["status"] == "success", resp
+    assert firewall.nodes[kind][UUIDS[kind]] == STORED[kind] | wire
+
+
+@pytest.mark.parametrize("empty", [{}, []])
+def test_a_selection_without_options_is_posted_blank(empty: Any) -> None:
+    post = flatten_gui_post_body({"interface2": empty, "sequence": "3"})
+    assert post == {"interface2": "", "sequence": "3"}
+
+
+@pytest.mark.asyncio
+async def test_rule_reads_report_every_selected_value(firewall: FakeFirewall) -> None:
+    """``get`` renders selection maps, ``list`` strings; both name all values."""
+    got = await GetShaperRuleTool(firewall).execute({"uuid": RULE})
+    listed = await ListShaperRulesTool(firewall).execute({})
+    for rule in (got["structured"]["rule"], listed["structured"]["rules"][0]):
+        assert rule["dscp"] == "ef,af41,cs5"
+        assert rule["source"] == "192.0.2.0/24,198.51.100.7"
+        assert rule["destination"] == "203.0.113.0/24,2001:db8::/32"
+
+
+@pytest.mark.asyncio
+async def test_restore_puts_back_multi_value_fields(firewall: FakeFirewall) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"][RULE] |= {
+        "dscp": "be",
+        "source": "any",
+        "destination": "192.0.2.1",
+    }
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "apply": False}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes["rule"][RULE] == STORED["rule"]

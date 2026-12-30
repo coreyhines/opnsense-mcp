@@ -6,9 +6,9 @@ fields are objects ``{option: {"selected": 0|1, "value": "label"}}`` and
 booleans/ints are strings (``"1"``/``"0"``, ``""`` for empty optionals).
 
 When a *template* (a fetched ``get_*`` subtree or a ``settings/get`` entry) is
-provided, keys absent from the flat model are preserved and enum option sets
-(with their human-readable ``value`` labels) are reused — only the ``selected``
-flag is flipped to match the flat record.
+provided, every field the flat record does not change keeps the template's
+value. A changed enum field reuses the template's option set (with its
+human-readable ``value`` labels) with the ``selected`` flag flipped.
 
 No I/O; no OPNsense API calls.
 """
@@ -17,7 +17,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opnsense_mcp.utils.shaper_normalize import (
+    normalize_pipe,
+    normalize_queue,
+    normalize_rule,
+    selected_values,
+)
+
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from opnsense_mcp.utils.shaper_types import (
         FlatShaperPipe,
         FlatShaperQueue,
@@ -63,6 +72,58 @@ PROTO_OPTIONS: dict[str, str] = {
     "ip6": "IPv6",
     "tcp": "TCP",
     "udp": "UDP",
+}
+
+
+# ---------------------------------------------------------------------------
+# Flat field name -> OPNsense model field name
+# ---------------------------------------------------------------------------
+
+PIPE_WIRE_NAMES: dict[str, str] = {
+    "enabled": "enabled",
+    "description": "description",
+    "bandwidth": "bandwidth",
+    "bandwidth_metric": "bandwidthMetric",
+    "number": "queue",
+    "mask": "mask",
+    "scheduler": "scheduler",
+    "codel_enable": "codel_enable",
+    "codel_target_ms": "codel_target",
+    "codel_interval_ms": "codel_interval",
+    "codel_ecn_enable": "codel_ecn_enable",
+    "fqcodel_quantum": "fqcodel_quantum",
+    "fqcodel_limit": "fqcodel_limit",
+    "fqcodel_flows": "fqcodel_flows",
+    "pie_enable": "pie_enable",
+}
+
+QUEUE_WIRE_NAMES: dict[str, str] = {
+    "enabled": "enabled",
+    "description": "description",
+    "weight": "weight",
+    "pipe_uuid": "pipe",
+    "mask": "mask",
+    "codel_enable": "codel_enable",
+    "codel_target_ms": "codel_target",
+    "codel_interval_ms": "codel_interval",
+    "codel_ecn_enable": "codel_ecn_enable",
+    "pie_enable": "pie_enable",
+}
+
+RULE_WIRE_NAMES: dict[str, str] = {
+    "enabled": "enabled",
+    "description": "description",
+    "sequence": "sequence",
+    "interface": "interface",
+    "interface2": "interface2",
+    "proto": "proto",
+    "direction": "direction",
+    "source": "source",
+    "source_port": "source_port",
+    "destination": "destination",
+    "destination_port": "destination_port",
+    "dscp": "dscp",
+    "target_uuid": "target",
 }
 
 
@@ -148,6 +209,32 @@ def _optional_enum_field(
     return ""
 
 
+def _keep_unchanged(
+    payload: dict[str, Any],
+    template: dict[str, Any],
+    flat: Mapping[str, Any],
+    stored: Mapping[str, Any],
+    wire_names: dict[str, str],
+) -> dict[str, Any]:
+    """Put back the *template* value of every field *flat* does not change.
+
+    *stored* is *template* in flat form. The flat view is narrower than the
+    model, so writing an untouched field back through it can lose part of the
+    value; the fetched value cannot. A field missing from the template and
+    unchanged is not posted at all.
+    """
+    for flat_name, wire_name in wire_names.items():
+        old = stored.get(flat_name)
+        new = flat.get(flat_name, old)
+        if str("" if new is None else new) != str("" if old is None else old):
+            continue
+        if wire_name in template:
+            payload[wire_name] = template[wire_name]
+        else:
+            payload.pop(wire_name, None)
+    return payload
+
+
 # ---------------------------------------------------------------------------
 # Pipe
 # ---------------------------------------------------------------------------
@@ -189,7 +276,11 @@ def serialize_pipe(
     payload["fqcodel_limit"] = _int_or_empty(flat.get("fqcodel_limit"))
     payload["fqcodel_flows"] = _int_or_empty(flat.get("fqcodel_flows"))
     payload["pie_enable"] = _bool_str(flat.get("pie_enable", False))
-    return payload
+    if not template:
+        return payload
+    return _keep_unchanged(
+        payload, template, flat, normalize_pipe(template), PIPE_WIRE_NAMES
+    )
 
 
 def merge_flat_into_pipe(
@@ -233,7 +324,11 @@ def serialize_queue(
     payload["codel_interval"] = _int_or_empty(flat.get("codel_interval_ms"))
     payload["codel_ecn_enable"] = _bool_str(flat.get("codel_ecn_enable", False))
     payload["pie_enable"] = _bool_str(flat.get("pie_enable", False))
-    return payload
+    if not template:
+        return payload
+    return _keep_unchanged(
+        payload, template, flat, normalize_queue(template), QUEUE_WIRE_NAMES
+    )
 
 
 def merge_flat_into_queue(
@@ -259,8 +354,9 @@ def serialize_rule(
 
     The ``target`` field is an enum keyed by queue/pipe UUID;
     *target_descriptions* maps target UUID -> description for option labels.
-    Interface and DSCP, which carry no canonical option set here, fall back to
-    the template or a single-option enum.
+    Interface, which carries no canonical option set here, falls back to the
+    template or a single-option enum. Source, destination and DSCP can hold
+    several values and are posted comma-joined.
     """
     template = template or {}
     payload: dict[str, Any] = dict(template)
@@ -285,11 +381,15 @@ def serialize_rule(
     payload["source_port"] = flat.get("source_port") or ""
     payload["destination"] = flat.get("destination", "any")
     payload["destination_port"] = flat.get("destination_port") or ""
-    payload["dscp"] = _optional_enum_field(flat.get("dscp"), {}, template.get("dscp"))
+    payload["dscp"] = flat.get("dscp") or ""
     payload["target"] = _enum_field(
         target_descriptions, flat.get("target_uuid", ""), template.get("target")
     )
-    return payload
+    if not template:
+        return payload
+    return _keep_unchanged(
+        payload, template, flat, normalize_rule(template), RULE_WIRE_NAMES
+    )
 
 
 def merge_flat_into_rule(
@@ -310,19 +410,6 @@ def merge_flat_into_rule(
 # ---------------------------------------------------------------------------
 
 
-def _selected_enum_key(field: Any) -> str:
-    """Return the selected option key from a GUI enum dict, or passthrough str."""
-    if not isinstance(field, dict):
-        return str(field or "")
-    for key, meta in field.items():
-        if isinstance(meta, dict) and meta.get("selected"):
-            return str(key)
-    selected = field.get("selected")
-    if selected is not None:
-        return str(selected)
-    return ""
-
-
 def flatten_gui_post_body(gui_body: dict[str, Any]) -> dict[str, Any]:
     """Convert a GUI-shaped inner body to REST API scalar strings."""
     flattened: dict[str, Any] = {}
@@ -332,7 +419,10 @@ def flatten_gui_post_body(gui_body: dict[str, Any]) -> dict[str, Any]:
             and value
             and all(isinstance(v, dict) and "selected" in v for v in value.values())
         ):
-            flattened[key] = _selected_enum_key(value)
+            flattened[key] = selected_values(value)
+        elif value in ({}, []):
+            # A selection map with no options, which PHP renders as ``[]``.
+            flattened[key] = ""
         else:
             flattened[key] = value
     return flattened
