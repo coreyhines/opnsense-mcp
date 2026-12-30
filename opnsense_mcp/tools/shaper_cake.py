@@ -228,12 +228,11 @@ async def _gate(
     client: Any,
     params: dict[str, Any],
     action: str,
-    live: CakeState,
     after: CakeState,
     hints: list[str] | None = None,
 ) -> tuple[ModuleChange, dict[str, Any] | None]:
     """What the reload does to the dummynet module, and the question to stop with."""
-    change = await module_change(client, live, after)
+    change = await module_change(client, after)
     if not _should_apply(params):
         return change, None
     return change, confirm_change(change, params, action=action, hints=hints)
@@ -489,9 +488,7 @@ class CreateCakeTool:
         state = await read_state(self.client)
         refuse_unsuitable_pipe(state, values["pipe"])
         after = replace(state, entries={**state.entries, "new": values})
-        change, question = await _gate(
-            self.client, params, "create CAKE entry", state, after
-        )
+        change, question = await _gate(self.client, params, "create CAKE entry", after)
         if question is not None:
             return question
         snapshot_id = await capture_pre_mutation_snapshot(
@@ -569,7 +566,7 @@ class UpdateCakeTool:
             state, entries={**state.entries, uuid: merge_for_set(stored, changes)}
         )
         change, question = await _gate(
-            self.client, params, f"update CAKE entry {uuid}", state, after
+            self.client, params, f"update CAKE entry {uuid}", after
         )
         if question is not None:
             return question
@@ -762,7 +759,7 @@ class UpdateCakeSettingsTool:
                 "subtick_scope all."
             )
         change, question = await _gate(
-            self.client, params, "update CAKE settings", state, after, hints
+            self.client, params, "update CAKE settings", after, hints
         )
         if question is not None:
             return question
@@ -825,24 +822,34 @@ class CakeRetryTool:
         """Ask for confirmation, then post the retry and verify the module."""
         confirm = str((params or {}).get("confirm") or "")
         subtick = (await read_status(self.client))["subtick"]
-        if not validate_delete_confirm_token("CAKE retry", "", confirm):
+        # Without the hold this is a plain reload, which can also unload the fork.
+        change = await module_change(
+            self.client, await read_state(self.client), lift_hold=True
+        )
+        if not validate_delete_confirm_token("CAKE retry", "", confirm, change.kind):
             # The helper's message speaks of a delete, so only its token is used.
-            token = issue_delete_confirm_token("CAKE retry", "")["token"]
+            token = issue_delete_confirm_token("CAKE retry", "", change.kind)["token"]
             reason = subtick.get("reason") or None
             return make_tool_response(
                 status=TOOL_STATUS_CONFIRMATION_REQUIRED,
                 structured={
+                    **change.fields(),
                     "confirm_token": token,
                     "applied": False,
                     "held": subtick.get("held"),
                     "reason": reason,
                 },
-                summary="**Confirmation required.** This loads dummynet-st, a beta "
-                "fork of the dummynet kernel module, again"
-                + (f", which was kept out because: {reason}" if reason else "")
-                + ". Loading it removes every pipe, queue and scheduler and builds "
-                "them again. If the module caused the crash, the firewall can crash "
-                f"again. Repeat the call with confirm `{token}`.",
+                summary="**Confirmation required.** This clears the crash markers "
+                "that keep dummynet-st out"
+                + (f" (because: {reason})" if reason else "")
+                + " and reloads the shaper. "
+                + (
+                    f"In doing so, {change.effect}"
+                    if change
+                    else "As stored now, that does not change the module."
+                )
+                + " If the module caused the crash, the firewall can crash again "
+                f"whenever it is loaded. Repeat the call with confirm `{token}`.",
             )
         try:
             answer = await run_apply(self.client, SERVICE_RETRY)

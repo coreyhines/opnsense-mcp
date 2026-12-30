@@ -397,17 +397,77 @@ async def test_unreadable_cake_settings_ask_rather_than_guess(
     assert firewall.pipes[PIPE]["bandwidth"] == "850"
 
 
-async def test_unreadable_status_asks_while_subtick_is_on(
+@pytest.mark.parametrize("subtick", ["0", "1"])
+async def test_an_unreadable_status_asks(
+    firewall: ShaperFirewall, subtick: str
+) -> None:
+    """With sub-tick off, the fork may still be loaded from before."""
+    firewall.general["subtick"] = subtick
+    firewall.status_answer = {"status": "failed"}
+    asked = await call(firewall, "update_queue", uuid=QUEUE, weight=50)
+
+    assert asked["status"] == "confirmation_required"
+    assert asked["structured"]["dummynet_module_change"] == "unknown"
+    assert firewall.shaper.reconfigures == 0
+
+
+async def test_flushreload_counts_the_pipes_of_the_last_apply(
     firewall: ShaperFirewall,
 ) -> None:
-    firewall.status_answer = {"status": "failed"}
-    off = await call(firewall, "update_queue", uuid=QUEUE, weight=50)
-    firewall.general["subtick"] = "1"
-    on = await call(firewall, "update_queue", uuid=QUEUE, weight=60)
+    """It loads the last generated rules, but the settings stored now."""
+    firewall.entries.clear()
+    firewall.general.update(subtick="1", subtick_scope="all")
+    firewall.pipes[PIPE]["enabled"] = "0"  # stored, not applied
 
-    assert off["status"] == "success"
-    assert on["status"] == "confirmation_required"
-    assert on["structured"]["dummynet_module_change"] == "unknown"
+    asked = await call(firewall, "flushreload")
+
+    assert asked["structured"]["dummynet_module_change"] == "unknown"
+
+
+async def test_the_retry_token_does_not_cover_an_unload(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.general["subtick"] = "1"
+    firewall.fork_held, firewall.fork_reason = True, "a boot ended in a panic"
+    asked = await call(firewall, "cake_retry")
+    assert asked["structured"]["dummynet_module_change"] == "load"
+
+    firewall.fork_held, firewall.fork_reason = False, ""
+    _staged_off(firewall)
+    again = await call(
+        firewall, "cake_retry", confirm=asked["structured"]["confirm_token"]
+    )
+
+    assert again["status"] == "confirmation_required"
+    assert again["structured"]["dummynet_module_change"] == "unload"
+
+
+async def test_apply_checks_a_staged_release_interval(
+    firewall: ShaperFirewall,
+) -> None:
+    """The fork stays loaded for all pipes, with no CAKE entry to look at."""
+    firewall.entries.clear()
+    firewall.general.update(subtick="1", subtick_scope="all")
+    firewall._reload()
+    firewall.general["release_us"] = "500"
+    firewall.kernel_stuck = True
+
+    done = await call(firewall, "apply")
+
+    assert done["structured"]["applied"] is False
+
+
+async def test_a_restore_of_general_settings_alone_is_checked(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.entries.clear()
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.general["release_us"] = "500"
+
+    result = await call(firewall, "restore_snapshot", snapshot_id=snapshot_id)
+
+    assert result["structured"]["applied"] is False
+    assert result["structured"]["cake_verification"]["not_checked"] == ["release_us"]
 
 
 # --- applied after a confirmed change -------------------------------------------------

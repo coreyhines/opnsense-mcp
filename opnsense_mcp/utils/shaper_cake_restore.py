@@ -82,7 +82,9 @@ class CakePlan:
         """Whether the kernel has a CAKE state to compare after the reload."""
         if self.live is None:
             return self.unread or bool(self.module)
-        return bool(self.live.entries or self.entries or self.module)
+        return bool(
+            self.live.entries or self.entries or self.module or self.changes_general
+        )
 
     def report(self) -> dict[str, Any]:
         """The ``cake`` part of the restore's answer."""
@@ -247,7 +249,7 @@ async def plan_cake_restore(
     else:
         plan.relevant = plan.relevant or bool(live.entries)
     _refuse_conflicts(plan, after, pipe_orphans)
-    plan.module = await module_change(client, live, after)
+    plan.module = await module_change(client, after)
     return plan
 
 

@@ -25,6 +25,7 @@ from opnsense_mcp.utils.shaper_interpret import (
 from opnsense_mcp.utils.shaper_module import (
     CONFIRM_SCHEMA,
     confirm_change,
+    predict_flushreload,
     predict_reload,
 )
 from opnsense_mcp.utils.shaper_types import (
@@ -201,8 +202,9 @@ class ApplyShaperTool:
         }
         summary = "**Traffic shaper reconfigure** completed."
         hints: list[str] = []
-        if change or (live is not None and live.entries):
-            # The plugin falls back without failing the reload.
+        if change or live is not None:
+            # The plugin falls back without failing the reload. This also covers
+            # settings staged with apply=false.
             fields, hints = await verify_runtime(
                 self.client, released=set(), check_subtick=True
             )
@@ -263,8 +265,7 @@ class FlushReloadShaperTool:
                 summary="**Error:** No client.",
             )
         confirm = str(params.get("confirm") or "")
-        # The wrapper reads the stored settings here too, staged ones included.
-        change, _live = await predict_reload(self.client)
+        change = await predict_flushreload(self.client)
         if not validate_delete_confirm_token("flushreload", "", confirm, change.kind):
             token = issue_delete_confirm_token("flushreload", "", change.kind)["token"]
             effect = f" In doing so, {change.effect}" if change else ""

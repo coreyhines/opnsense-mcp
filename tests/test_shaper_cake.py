@@ -205,7 +205,7 @@ def test_another_entrys_pipe_off_cake_is_not_applied(firewall: CakeFirewall) -> 
 )
 def test_unreadable_status_is_unverified(firewall: CakeFirewall, answer: Any) -> None:
     firewall.status_answer = answer
-    result = call(firewall, "create_cake", pipe=UP)
+    result = confirmed(firewall, "create_cake", pipe=UP)
 
     assert result["status"] == "warning"
     assert body(result)["applied"] is False
@@ -215,7 +215,7 @@ def test_unreadable_status_is_unverified(firewall: CakeFirewall, answer: Any) ->
 
 def test_status_request_failing_is_unverified(firewall: CakeFirewall) -> None:
     firewall.http_errors = {"/cake/service/status": 500}
-    result = call(firewall, "create_cake", pipe=UP)
+    result = confirmed(firewall, "create_cake", pipe=UP)
 
     assert result["status"] == "warning"
     assert body(result)["applied"] is False
