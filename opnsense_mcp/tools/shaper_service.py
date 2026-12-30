@@ -206,7 +206,10 @@ class ApplyShaperTool:
             # The plugin falls back without failing the reload. This also covers
             # settings staged with apply=false.
             fields, hints = await verify_runtime(
-                self.client, released=set(), check_subtick=True
+                self.client,
+                # Any pipe without an enabled entry has to be off CAKE.
+                released=set(live.pipes) if live else set(),
+                check_subtick=True,
             )
             structured["applied"] = fields.pop("applied")
             structured["cake_verification"] = fields

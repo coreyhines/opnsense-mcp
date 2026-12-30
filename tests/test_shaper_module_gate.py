@@ -411,6 +411,42 @@ async def test_an_unreadable_status_asks(
     assert firewall.shaper.reconfigures == 0
 
 
+async def test_a_status_without_the_loaded_module_asks(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.status_answer = {"status": "ok", "schedulers": [], "subtick": {}}
+    asked = await call(firewall, "update_queue", uuid=QUEUE, weight=50)
+
+    assert asked["status"] == "confirmation_required"
+    assert asked["structured"]["dummynet_module_change"] == "unknown"
+
+
+async def test_flushreload_does_not_trust_an_empty_kernel(
+    firewall: ShaperFirewall, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """After a failed reload no pipe runs, but the generated rules can hold one."""
+    firewall.entries.clear()
+    firewall.general.update(subtick="1", subtick_scope="all")
+    firewall.pipes[PIPE]["enabled"] = "0"
+    monkeypatch.setattr(firewall, "_statistics", lambda: {"items": []})
+
+    asked = await call(firewall, "flushreload")
+
+    assert asked["structured"]["dummynet_module_change"] == "unknown"
+
+
+async def test_apply_finds_a_cake_scheduler_that_stayed(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.entries[DOWN_ENTRY]["enabled"] = "0"  # stored with apply=false
+    firewall.kernel_stuck = True
+
+    done = await call(firewall, "apply")
+
+    assert firewall.sched
+    assert done["structured"]["applied"] is False
+
+
 async def test_flushreload_counts_the_pipes_of_the_last_apply(
     firewall: ShaperFirewall,
 ) -> None:
