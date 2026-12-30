@@ -519,27 +519,13 @@ async def finish_mutation(
     )
 
 
-def _requested_enabled(params: dict[str, Any]) -> bool | None:
-    """The target state a toggle was given; ``None`` means flip.
-
-    ``bool("false")`` is true, so a string is read by its text, and anything
-    that is not clearly on or off is refused rather than guessed.
-    """
-    raw = params.get("enabled")
-    if raw is None:
-        return None
-    text = str(raw).strip().lower()
-    if text in {"1", "true"}:
-        return True
-    if text in {"0", "false"}:
-        return False
-    raise ValueError(f"enabled must be true or false, not {raw!r}")
-
-
 async def toggle_shaper_resource(
     client: ClientT, resource: str, params: dict[str, Any]
 ) -> dict[str, Any]:
     """Enable, disable or flip one pipe, queue or rule.
+
+    *params* has passed :func:`strict_write_flags`, so ``enabled`` is a bool,
+    or absent to flip.
 
     The resulting state comes from the answer, ``{"result": "Enabled" |
     "Disabled", "changed": bool}``. Any other answer, or a state that is not
@@ -552,14 +538,7 @@ async def toggle_shaper_resource(
             structured={"error": "client and uuid required"},
             summary="**Error:** Client and `uuid` required.",
         )
-    try:
-        wanted = _requested_enabled(params)
-    except ValueError as exc:
-        return make_tool_response(
-            status=TOOL_STATUS_ERROR,
-            structured={"error": str(exc)},
-            summary=f"**Error:** {exc}.",
-        )
+    wanted: bool | None = params.get("enabled")
     endpoint = f"/trafficshaper/settings/toggle_{resource}/{uuid}"
     if wanted is not None:
         endpoint = f"{endpoint}/{int(wanted)}"

@@ -37,6 +37,7 @@ from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     next_shaper_rule_sequence,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
     warn_lan_interface,
 )
@@ -345,6 +346,7 @@ class AddShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -437,6 +439,7 @@ class SetShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()
@@ -536,6 +539,7 @@ class ToggleShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await toggle_shaper_resource(self.client, "rule", params or {})
 
@@ -556,6 +560,7 @@ class DeleteShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()

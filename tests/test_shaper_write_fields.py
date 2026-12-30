@@ -21,7 +21,13 @@ from opnsense_mcp.tools.shaper_pipes import (
     SetShaperPipeTool,
     ToggleShaperPipeTool,
 )
-from opnsense_mcp.tools.shaper_queues import SetShaperQueueTool, ToggleShaperQueueTool
+from opnsense_mcp.tools.shaper_presets import ApplyShaperPresetTool
+from opnsense_mcp.tools.shaper_queues import (
+    AddShaperQueueTool,
+    DeleteShaperQueueTool,
+    SetShaperQueueTool,
+    ToggleShaperQueueTool,
+)
 from opnsense_mcp.tools.shaper_rules import (
     AddShaperRuleTool,
     DeleteShaperRuleTool,
@@ -643,3 +649,141 @@ async def test_restore_removes_confirmed_orphans_and_applies(
     assert resp["structured"]["applied"] is True
     assert firewall.reconfigures == 1
     assert list(firewall.nodes["pipe"]) == [PIPE]
+
+
+# --- 7. booleans sent as text -------------------------------------------------------
+
+UPDATES = [
+    ("pipe", SetShaperPipeTool, {"bandwidth": 900}),
+    ("queue", SetShaperQueueTool, {"weight": 10}),
+    ("rule", SetShaperRuleTool, {"description": "new"}),
+]
+ADDS = [
+    ("pipe", AddShaperPipeTool, {"description": "n", "bandwidth": 10}),
+    ("queue", AddShaperQueueTool, {"description": "n", "pipe_uuid": PIPE}),
+    (
+        "rule",
+        AddShaperRuleTool,
+        {"description": "n", "interface": "wan", "target_uuid": QUEUE},
+    ),
+]
+DELETES = [
+    ("pipe", DeleteShaperPipeTool),
+    ("queue", DeleteShaperQueueTool),
+    ("rule", DeleteShaperRuleTool),
+]
+PRESET = {"download_mbit": 100, "upload_mbit": 50}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool", "change"), UPDATES)
+async def test_update_reads_false_text_as_false(
+    firewall: FakeFirewall, kind: str, tool: Any, change: dict[str, Any]
+) -> None:
+    resp = await tool(firewall).execute(
+        {"uuid": UUIDS[kind], "enabled": "false", "apply": "false"}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes[kind][UUIDS[kind]]["enabled"] == "0"
+    assert resp["structured"][kind]["enabled"] is False
+    assert resp["structured"]["applied"] is False
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool", "fields"), ADDS)
+async def test_add_reads_false_text_as_false(
+    firewall: FakeFirewall, kind: str, tool: Any, fields: dict[str, Any]
+) -> None:
+    flags = {"enabled": "false", "apply": "0", "capture_snapshot": "false"}
+    if kind != "rule":
+        flags |= dict.fromkeys(
+            ("codel_enable", "codel_ecn_enable", "pie_enable"), "false"
+        )
+    resp = await tool(firewall).execute(fields | flags)
+    assert resp["status"] == "success", resp
+    assert not resp.get("snapshot_id")
+    node = firewall.nodes[kind][resp["structured"][kind]["uuid"]]
+    assert node["enabled"] == "0"
+    if kind != "rule":
+        assert node["codel_enable"] == node["codel_ecn_enable"] == "0"
+        assert node["pie_enable"] == "0"
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["codel_enable", "codel_ecn_enable", "pie_enable"])
+async def test_pipe_update_reads_false_text_as_false(
+    firewall: FakeFirewall, flag: str
+) -> None:
+    firewall.nodes["pipe"][PIPE][flag] = "1"
+    await SetShaperPipeTool(firewall).execute(
+        {"uuid": PIPE, flag: "false", "apply": False}
+    )
+    assert firewall.nodes["pipe"][PIPE][flag] == "0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), DELETES)
+async def test_delete_with_apply_false_text_does_not_apply(
+    firewall: FakeFirewall, kind: str, tool: Any
+) -> None:
+    uuid = UUIDS[kind]
+    token = (await tool(firewall).execute({"uuid": uuid}))["structured"]
+    resp = await tool(firewall).execute(
+        {"uuid": uuid, "confirm": token["confirm_token"], "apply": "false"}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes[kind] == {}
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+async def test_toggle_with_apply_false_text_does_not_apply(
+    firewall: FakeFirewall, kind: str, tool: Any
+) -> None:
+    await tool(firewall).execute({"uuid": UUIDS[kind], "apply": "false"})
+    assert firewall.nodes[kind][UUIDS[kind]]["enabled"] == "0"
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+async def test_restore_reads_false_text_as_false(firewall: FakeFirewall) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"]["late"] = dict(STORED["rule"])
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "remove_orphans": "false", "apply": "false"}
+    )
+    assert resp["status"] == "success", resp
+    assert "late" in firewall.nodes["rule"]
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+async def test_preset_with_apply_false_text_does_not_apply(
+    firewall: FakeFirewall,
+) -> None:
+    resp = await ApplyShaperPresetTool(firewall).execute(PRESET | {"apply": "false"})
+    assert resp["status"] == "success", resp
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["apply", "enabled"])
+@pytest.mark.parametrize("raw", ["maybe", "", 2, []])
+async def test_an_unreadable_boolean_is_refused_before_any_write(
+    firewall: FakeFirewall, flag: str, raw: Any
+) -> None:
+    calls: list[tuple[Any, dict[str, Any]]] = [
+        *((tool, {"uuid": UUIDS[k], **change}) for k, tool, change in UPDATES),
+        *((tool, dict(fields)) for _, tool, fields in ADDS),
+        *((tool, {"uuid": UUIDS[k]}) for k, tool in (*TOGGLES, *DELETES)),
+        (RestoreShaperSnapshotTool, {"snapshot_id": "x"}),
+        (ApplyShaperPresetTool, dict(PRESET)),
+    ]
+    for tool, params in calls:
+        resp = await tool(firewall).execute(params | {flag: raw})
+        assert resp["status"] == "error", tool
+        assert flag in resp["structured"]["error"], tool
+    assert firewall.writes == []

@@ -37,6 +37,7 @@ from opnsense_mcp.utils.shaper_write_helpers import (
     detect_idempotent_set,
     issue_delete_confirm_token,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
 )
 
@@ -319,6 +320,7 @@ class AddShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -398,6 +400,7 @@ class SetShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()
@@ -488,6 +491,7 @@ class ToggleShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await toggle_shaper_resource(self.client, "queue", params or {})
 
@@ -508,6 +512,7 @@ class DeleteShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()

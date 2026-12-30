@@ -20,6 +20,7 @@ from opnsense_mcp.utils.shaper_types import (
     TOOL_STATUS_SUCCESS,
     make_tool_response,
 )
+from opnsense_mcp.utils.shaper_write_helpers import strict_write_flags
 
 if TYPE_CHECKING:
     from opnsense_mcp.utils.api import OPNsenseClient
@@ -172,6 +173,7 @@ class RestoreShaperSnapshotTool:
             ),
         )
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         snapshot_id = str(params.get("snapshot_id") or "").strip()

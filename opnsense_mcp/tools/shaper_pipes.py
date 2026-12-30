@@ -38,6 +38,7 @@ from opnsense_mcp.utils.shaper_write_helpers import (
     has_bandwidth_guardrail_error,
     issue_delete_confirm_token,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
 )
 
@@ -360,6 +361,7 @@ class AddShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -442,6 +444,7 @@ class SetShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -547,6 +550,7 @@ class ToggleShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await toggle_shaper_resource(self.client, "pipe", params or {})
 
@@ -569,6 +573,7 @@ class DeleteShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()

@@ -5,9 +5,10 @@ No I/O; no OPNsense API calls.  Session-scoped in-process state (tokens).
 
 from __future__ import annotations
 
+import functools
 import secrets
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.utils.shaper_serialize import (
     merge_flat_into_pipe,
@@ -17,12 +18,73 @@ from opnsense_mcp.utils.shaper_serialize import (
 )
 from opnsense_mcp.utils.shaper_types import (
     DEFAULT_WAN_INTERFACES,
+    TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
     FlatShaperPipe,
     FlatShaperQueue,
     FlatShaperRule,
     make_tool_response,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+# ---------------------------------------------------------------------------
+# Booleans sent by callers
+# ---------------------------------------------------------------------------
+
+_WRITE_FLAGS = (
+    "enabled",
+    "codel_enable",
+    "codel_ecn_enable",
+    "pie_enable",
+    "apply",
+    "capture_snapshot",
+    "remove_orphans",
+)
+
+
+def _strict_bool(name: str, raw: Any) -> bool:
+    """Read a caller's boolean by its text; ``bool("false")`` is true.
+
+    Raises:
+        ValueError: *raw* is not clearly on or off.
+    """
+    text = str(raw).strip().lower()
+    if text in {"1", "true"}:
+        return True
+    if text in {"0", "false"}:
+        return False
+    raise ValueError(f"{name} must be true or false, not {raw!r}")
+
+
+def strict_write_flags(
+    execute: Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]],
+) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """Give a write tool's ``execute`` real booleans, or refuse the call.
+
+    An unreadable flag is an error before anything is written, not a guess.
+    """
+
+    @functools.wraps(execute)
+    async def wrapper(
+        self: Any, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        params = dict(params or {})
+        try:
+            for name in _WRITE_FLAGS:
+                if params.get(name) is not None:
+                    params[name] = _strict_bool(name, params[name])
+        except ValueError as exc:
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={"error": str(exc), "applied": False},
+                summary=f"**Error:** {exc}.",
+            )
+        return await execute(self, params)
+
+    return wrapper
+
 
 # ---------------------------------------------------------------------------
 # Session-scoped delete confirmation tokens
@@ -417,6 +479,7 @@ def merge_flat_into_shaper_rule(
 # ---------------------------------------------------------------------------
 
 __all__ = [
+    "strict_write_flags",
     "issue_delete_confirm_token",
     "validate_delete_confirm_token",
     "detect_idempotent_set",
