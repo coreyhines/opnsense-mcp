@@ -214,6 +214,10 @@ async def apply_snapshot_restore(
     Restore used to call ``set_*`` only, which cannot bring back a deleted
     object, so the snapshot a delete returned could not undo that delete.
 
+    Pipes, queues and rules are the whole model, so nothing is left for
+    ``settings/set``. That endpoint also refuses a ``settings/get`` tree: its
+    option fields are maps, and ``setNodes`` wants a single value.
+
     *orphans* is a confirmed deletion set; it is deleted after the replay.
     *results* collects steps as they complete, so a caller still holds the
     finished steps (including created uuids) when a later step raises.
@@ -347,16 +351,6 @@ async def apply_snapshot_restore(
                 }
             )
         resource_updates += 1
-
-    settings_raw = plan.get("settings")
-    if isinstance(settings_raw, dict) and settings_raw:
-        settings_resp = await client._make_request(
-            "POST",
-            "/trafficshaper/settings/set",
-            json=settings_raw,
-        )
-        _require_api_ok("set_settings", "global", settings_resp)
-        results.append({"action": "set_settings", "result": settings_resp})
 
     if orphans:
         await remove_orphan_shaper_resources(client, orphans, results)

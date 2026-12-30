@@ -154,6 +154,7 @@ class FakeFirewall:
     def __init__(self) -> None:
         self.nodes = {kind: {UUIDS[kind]: dict(STORED[kind])} for kind in STORED}
         self.writes: list[tuple[str, dict[str, Any]]] = []
+        self.reconfigures = 0
 
     def _options(self, kind: str, field: str) -> tuple[str, ...] | None:
         if (kind, field) == ("queue", "pipe"):
@@ -185,6 +186,11 @@ class FakeFirewall:
         """``setNodes()`` then validation; nothing is kept if a value is refused."""
         node = base | {k: v for k, v in post.items() if k in base}
         for field, value in node.items():
+            if isinstance(value, (dict, list)):
+                raise TypeError(
+                    f"Invalid input type for {field}: expected a single value"
+                )
+        for field, value in node.items():
             assert isinstance(value, str), f"{kind}.{field} posted as {value!r}"
             if not value and field in REQUIRED[kind]:
                 raise RuntimeError(f"{kind}.{field}: a value is required")
@@ -202,6 +208,7 @@ class FakeFirewall:
     ) -> dict[str, Any]:
         parts = endpoint.strip("/").split("/")
         if parts[1] == "service":
+            self.reconfigures += parts[2] == "reconfigure"
             return {"status": "ok"}
         verb, _, noun = parts[2].partition("_")
         kind = noun.removesuffix("s")
@@ -227,6 +234,9 @@ class FakeFirewall:
         post = kwargs.get("json") or {}
         self.writes.append((endpoint, copy.deepcopy(post)))
         if parts[2] == "set":
+            for kind, stored in self.nodes.items():
+                for uuid, node in post["ts"][f"{kind}s"][kind].items():
+                    self._store(kind, uuid, stored.get(uuid, DEFAULTS[kind]), node)
             return {"result": "saved"}
         if verb == "set":
             self._store(kind, args[0], self.nodes[kind][args[0]], post[kind])
@@ -572,3 +582,41 @@ async def test_every_model_scheduler_is_stored_as_given(
 def test_schema_offers_only_model_schedulers(tool: Any) -> None:
     offered = tool.input_schema["properties"]["scheduler"]["enum"]
     assert sorted(offered) == sorted(SCHEDULERS)
+
+
+# --- 6. restore runs to the end ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_restore_applies_what_it_put_back(firewall: FakeFirewall) -> None:
+    """Posting the ``settings/get`` tree back failed after the objects were saved."""
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"][RULE]["dst_port"] = "22"
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "apply": True}
+    )
+    assert resp["status"] == "success", resp
+    assert resp["structured"]["applied"] is True
+    assert firewall.reconfigures == 1
+    assert firewall.nodes == {k: {UUIDS[k]: STORED[k]} for k in STORED}
+
+
+@pytest.mark.asyncio
+async def test_restore_removes_confirmed_orphans_and_applies(
+    firewall: FakeFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    added = await AddShaperPipeTool(firewall).execute(
+        {"description": "late", "bandwidth": 10, "apply": False}
+    )
+    orphan = added["structured"]["pipe"]["uuid"]
+    args = {"snapshot_id": snapshot_id, "remove_orphans": True, "apply": True}
+    tool = RestoreShaperSnapshotTool(firewall)
+    plan = await tool.execute(args)
+    assert plan["structured"]["deletion_plan"]["pipes"] == [orphan]
+    resp = await tool.execute(args | {"confirm": plan["structured"]["confirm_token"]})
+    assert resp["status"] == "success", resp
+    assert resp["structured"]["orphans_removed"] == 1
+    assert resp["structured"]["applied"] is True
+    assert firewall.reconfigures == 1
+    assert list(firewall.nodes["pipe"]) == [PIPE]
