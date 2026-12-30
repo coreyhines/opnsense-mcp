@@ -464,14 +464,30 @@ outside this repository because they describe a specific deployment.
 | `list_shaper_queues` / `get_shaper_queue` | Queue inventory and detail (`row_count`, `fetch_all`) |
 | `list_shaper_rules` / `get_shaper_rule` | Rule inventory and detail (`row_count`, `fetch_all`) |
 | `get_shaper_settings` | Global shaper settings summary |
-| `shaper_statistics` | Runtime stats with baseline compare; hints for scheduler drift, drops, ECN, bandwidth mismatch |
-| `audit_shaper_config` | Best-practice audit (schedulers, IPv6, bandwidth) |
+| `shaper_statistics` | Runtime stats with baseline compare; hints for drops, ECN, bandwidth mismatch; which pipes run CAKE |
+| `audit_shaper_config` | Best-practice audit (schedulers, IPv6, bandwidth, CAKE entries that do nothing) |
 | `explain_shaper_config` | Plain-language config explanation |
+
+OPNsense does not report which scheduler a pipe runs. The `scheduler` block of
+its statistics belongs to the pipe's template flowset and says FIFO on an
+FQ-CoDel pipe too, so it is returned as `template_scheduler`. Each pipe also
+gets `running_scheduler`: `CAKE` when the os-cake plugin says so, otherwise null
+for unknown.
+
+`cake_check` in the audit and the statistics is `read`, `not_installed` or
+`unreadable`. In the last case the audit has a `CAKE_UNCHECKED` warning. A pipe
+with an enabled CAKE entry is not held to FQ-CoDel; its own scheduler is only
+the fallback.
 
 ### Write tools
 
 Each mutation captures a **snapshot_id** for rollback via `restore_shaper_snapshot`.
 Destructive deletes require a **confirm** token from the first call.
+
+Snapshots are files in `shaper-snapshots` under `OPNSENSE_BACKUP_DIR`, readable
+by the server's user only; the newest 100 are kept. `snapshot_persisted` is
+false when the file could not be written, and a hint says why. Such a snapshot
+works until the server restarts. Confirm tokens never survive a restart.
 
 | Tool | Purpose |
 |------|---------|
@@ -480,7 +496,7 @@ Destructive deletes require a **confirm** token from the first call.
 | `add_shaper_rule` / `set_shaper_rule` / `toggle_shaper_rule` / `delete_shaper_rule` | Rule CRUD |
 | `apply_shaper` | Explicit `service/reconfigure` |
 | `flushreload_shaper` | Flush all ipfw rules and reload the shaper as last applied; interrupts shaping briefly, needs a **confirm** token |
-| `restore_shaper_snapshot` | Roll back to a captured snapshot; optional `remove_orphans=true` deletes objects not in the snapshot |
+| `restore_shaper_snapshot` | Roll back to a captured snapshot, CAKE entries included; optional `remove_orphans=true` deletes objects not in the snapshot |
 | `apply_shaper_preset` | `bufferbloat_wan` — FQ-CoDel pipes at **85% rounded** ISP rates (`rate_policy: 85pct_round`) |
 
 #### Fields
@@ -515,7 +531,7 @@ OPNsense judges addresses, service names and interface names when it saves.
 These actions of the `shaper` tool need the third-party
 [os-cake](https://github.com/pletch/opnsense-cake) plugin, and an API user with
 the `Firewall: Shaper: CAKE` privilege. Without either, they return an error
-that says which one is missing. The other shaper actions do not use the plugin.
+that says which one is missing. The other shaper actions work without the plugin.
 
 | Action | Purpose |
 |--------|---------|
@@ -533,17 +549,33 @@ the pipe of every enabled entry on CAKE with the stored settings, and a disabled
 or deleted entry's pipe off it. `verification` says whether the
 status confirmed the change, contradicted it, or could not be read.
 
-CAKE entries are not part of the shaper snapshots. Updates and deletes return
-the old entry as `previous` instead of a snapshot id.
+Every CAKE write except `cake_retry` returns a `snapshot_id`, and updates and
+deletes also return the old values as `previous`. In the answer of a restore,
+`cake` says what was done:
+
+- Changed entries are updated and deleted ones recreated under their old uuid,
+  on the new pipe if the pipe was recreated. Entries created since are listed in
+  `not_in_snapshot`, and deleted only with `remove_orphans=true`.
+- `subtick` and `subtick_scope` are never restored, because they decide which
+  dummynet kernel module is loaded and a change of module flushes every pipe.
+  Where they differ, `not_restored` shows both values and the status is
+  `warning`. Change them with `update_cake_settings`.
+- With sub-tick on, putting back or removing an entry or pipe can also load or
+  unload that module. The restore then asks for a `confirm` token first and
+  names the change in `dummynet_module_change`.
+- If CAKE could not be read when the snapshot was taken, or cannot be read now,
+  CAKE is left alone and `reason` says why.
+- `applied` follows the plugin's status, as for the CAKE writes;
+  `cake_verification` has the details.
 
 Typical agent flows:
 
-- **Audit**: `audit_shaper_config` → report scheduler drift, missing IPv6 rules, bandwidth vs WAN
+- **Audit**: `audit_shaper_config` → report missing pipes and IPv6 rules, bandwidth vs WAN, idle CAKE entries
 - **Tune**: `set_shaper_pipe` / `set_shaper_rule` → auto-reconfigure → `shaper_statistics`
 - **Explain**: `explain_shaper_config` after changes for non-technical users
 - **Preset**: `apply_shaper_preset` (`bufferbloat_wan`) with dual-stack WAN rules
 - **Rollback**: any write returns `snapshot_id` → `restore_shaper_snapshot` if needed
-- **Orphan cleanup**: `restore_shaper_snapshot(..., remove_orphans=true)` removes pipes/queues/rules created after the snapshot (opt-in; default false)
+- **Orphan cleanup**: `restore_shaper_snapshot(..., remove_orphans=true)` removes pipes/queues/rules/CAKE entries created after the snapshot (opt-in; default false)
 
 Correlates with existing `interface_list`, `gateway_status`, `get_logs`, and
 `packet_capture` for before/after bufferbloat troubleshooting.
