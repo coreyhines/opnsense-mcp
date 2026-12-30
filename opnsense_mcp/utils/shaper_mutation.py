@@ -19,9 +19,6 @@ from opnsense_mcp.utils.shaper_normalize import (
     normalize_rule,
 )
 from opnsense_mcp.utils.shaper_serialize import (
-    merge_flat_into_pipe_api_post,
-    merge_flat_into_queue_api_post,
-    merge_flat_into_rule_api_post,
     serialize_pipe_api_post,
     serialize_queue_api_post,
     serialize_rule_api_post,
@@ -205,7 +202,9 @@ async def apply_snapshot_restore(
 ) -> tuple[list[dict[str, Any]], int]:
     """Replay *snapshot* and return ``(results, resource_updates)``.
 
-    A snapshot row still present live is replayed through ``set_*``. A row
+    A snapshot row still present live is replayed through ``set_*``, with every
+    field the flat view holds and without comparing first: ``get_*`` can hide a
+    stored value, which would make a needed write look unnecessary. A row
     absent live (deleted since the snapshot) is recreated through ``add_*``,
     in dependency order pipes, queues, rules. OPNsense assigns the recreated
     object a new uuid, so queue ``pipe`` and rule ``target`` references to
@@ -213,6 +212,10 @@ async def apply_snapshot_restore(
 
     Restore used to call ``set_*`` only, which cannot bring back a deleted
     object, so the snapshot a delete returned could not undo that delete.
+
+    Pipes, queues and rules are the whole model, so nothing is left for
+    ``settings/set``. That endpoint also refuses a ``settings/get`` tree: its
+    option fields are maps, and ``setNodes`` wants a single value.
 
     *orphans* is a confirmed deletion set; it is deleted after the replay.
     *results* collects steps as they complete, so a caller still holds the
@@ -242,10 +245,7 @@ async def apply_snapshot_restore(
             continue
         flat = normalize_pipe({**row, "uuid": uid})
         if uid in live_ids["pipe"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_pipe/{uid}"
-            )
-            payload = merge_flat_into_pipe_api_post(gui_resp.get("pipe") or {}, flat)
+            payload = serialize_pipe_api_post(flat)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_pipe/{uid}",
@@ -280,12 +280,7 @@ async def apply_snapshot_restore(
         pipe_ref = flat.get("pipe_uuid", "")
         flat["pipe_uuid"] = uuid_map.get(pipe_ref, pipe_ref)
         if uid in live_ids["queue"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_queue/{uid}"
-            )
-            payload = merge_flat_into_queue_api_post(
-                gui_resp.get("queue") or {}, flat, pmap
-            )
+            payload = serialize_queue_api_post(flat, pmap)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_queue/{uid}",
@@ -319,12 +314,7 @@ async def apply_snapshot_restore(
         target_ref = flat.get("target_uuid", "")
         flat["target_uuid"] = uuid_map.get(target_ref, target_ref)
         if uid in live_ids["rule"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_rule/{uid}"
-            )
-            payload = merge_flat_into_rule_api_post(
-                gui_resp.get("rule") or {}, flat, tmap
-            )
+            payload = serialize_rule_api_post(flat, tmap)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_rule/{uid}",
@@ -347,16 +337,6 @@ async def apply_snapshot_restore(
                 }
             )
         resource_updates += 1
-
-    settings_raw = plan.get("settings")
-    if isinstance(settings_raw, dict) and settings_raw:
-        settings_resp = await client._make_request(
-            "POST",
-            "/trafficshaper/settings/set",
-            json=settings_raw,
-        )
-        _require_api_ok("set_settings", "global", settings_resp)
-        results.append({"action": "set_settings", "result": settings_resp})
 
     if orphans:
         await remove_orphan_shaper_resources(client, orphans, results)
@@ -540,27 +520,13 @@ async def finish_mutation(
     )
 
 
-def _requested_enabled(params: dict[str, Any]) -> bool | None:
-    """The target state a toggle was given; ``None`` means flip.
-
-    ``bool("false")`` is true, so a string is read by its text, and anything
-    that is not clearly on or off is refused rather than guessed.
-    """
-    raw = params.get("enabled")
-    if raw is None:
-        return None
-    text = str(raw).strip().lower()
-    if text in {"1", "true"}:
-        return True
-    if text in {"0", "false"}:
-        return False
-    raise ValueError(f"enabled must be true or false, not {raw!r}")
-
-
 async def toggle_shaper_resource(
     client: ClientT, resource: str, params: dict[str, Any]
 ) -> dict[str, Any]:
     """Enable, disable or flip one pipe, queue or rule.
+
+    *params* has passed :func:`strict_write_flags`, so ``enabled`` is a bool,
+    or absent to flip.
 
     The resulting state comes from the answer, ``{"result": "Enabled" |
     "Disabled", "changed": bool}``. Any other answer, or a state that is not
@@ -573,14 +539,7 @@ async def toggle_shaper_resource(
             structured={"error": "client and uuid required"},
             summary="**Error:** Client and `uuid` required.",
         )
-    try:
-        wanted = _requested_enabled(params)
-    except ValueError as exc:
-        return make_tool_response(
-            status=TOOL_STATUS_ERROR,
-            structured={"error": str(exc)},
-            summary=f"**Error:** {exc}.",
-        )
+    wanted: bool | None = params.get("enabled")
     endpoint = f"/trafficshaper/settings/toggle_{resource}/{uuid}"
     if wanted is not None:
         endpoint = f"{endpoint}/{int(wanted)}"

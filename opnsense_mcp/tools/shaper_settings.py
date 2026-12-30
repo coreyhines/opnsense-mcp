@@ -72,7 +72,6 @@ async def fetch_shaper_search_rows(
     page_size = max(1, min(int(row_count), MAX_SHAPER_SEARCH_ROW_COUNT))
     current = 1
     all_rows: list[dict[str, Any]] = []
-    total: int | None = None
 
     while True:
         resp = await client._make_request(
@@ -84,9 +83,8 @@ async def fetch_shaper_search_rows(
         all_rows.extend(rows)
         if not fetch_all:
             return all_rows
-        total_raw = resp.get("rowCount")
-        total = int(total_raw) if total_raw is not None else len(all_rows)
-        if len(all_rows) >= total or not rows:
+        # ``rowCount`` in the answer counts this page; ``total`` is every row.
+        if not rows or len(all_rows) >= int(resp.get("total") or 0):
             break
         current += 1
 
@@ -127,6 +125,26 @@ async def fetch_shaper_settings_raw(client: ClientT) -> dict[str, Any]:
     if not client:
         raise RuntimeError("No client available")
     return await client._make_request("GET", "/trafficshaper/settings/get")
+
+
+async def fetch_shaper_node(client: ClientT, kind: str, uuid: str) -> dict[str, Any]:
+    """GET one pipe, queue or rule; ``{}`` when the uuid is unknown.
+
+    OPNsense answers an unknown uuid with an empty PHP array, a JSON list.
+    """
+    resp = await client._make_request(
+        "GET", f"/trafficshaper/settings/get_{kind}/{uuid}"
+    )
+    return (resp.get(kind) or {}) if isinstance(resp, dict) else {}
+
+
+def shaper_not_found_response(kind: str, uuid: str) -> dict[str, Any]:
+    """Error envelope for a uuid no pipe, queue or rule has."""
+    return make_tool_response(
+        status=TOOL_STATUS_ERROR,
+        structured={"error": f"{kind} not found", "uuid": uuid},
+        summary=f"**Error:** No {kind} matched `{uuid}`.",
+    )
 
 
 async def search_shaper_pipes(

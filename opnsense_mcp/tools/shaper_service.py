@@ -24,6 +24,7 @@ from opnsense_mcp.utils.shaper_types import (
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
 )
 
@@ -189,6 +190,7 @@ class FlushReloadShaperTool:
         """Initialize with an OPNsense API client."""
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Issue a token, or flush and reload when given a valid one.
 

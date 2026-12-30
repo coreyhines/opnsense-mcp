@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
     SHAPER_LIST_SEARCH_SCHEMA,
+    fetch_shaper_node,
     parse_shaper_search_options,
     search_shaper_pipes,
     search_shaper_queues,
+    shaper_not_found_response,
 )
 from opnsense_mcp.utils.shaper_fields import (
     QUEUE_FIELDS,
@@ -47,6 +49,7 @@ from opnsense_mcp.utils.shaper_write_helpers import (
     detect_idempotent_set,
     issue_delete_confirm_token,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
 )
 
@@ -244,11 +247,7 @@ class GetShaperQueueTool:
 
         try:
             if uuid:
-                resp = await self.client._make_request(
-                    "GET",
-                    f"/trafficshaper/settings/get_queue/{uuid}",
-                )
-                row = resp.get("queue") or {}
+                row = await fetch_shaper_node(self.client, "queue", uuid)
                 if row:
                     queue = normalize_queue({**row, "uuid": row.get("uuid", uuid)})
                 else:
@@ -309,6 +308,7 @@ class AddShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -382,6 +382,7 @@ class SetShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()
@@ -397,10 +398,9 @@ class SetShaperQueueTool:
         except FieldRefusedError as exc:
             return refused_field_response(exc)
         try:
-            gui_resp = await self.client._make_request(
-                "GET", f"/trafficshaper/settings/get_queue/{uuid}"
-            )
-            existing_gui = gui_resp.get("queue") or {}
+            existing_gui = await fetch_shaper_node(self.client, "queue", uuid)
+            if not existing_gui:
+                return shaper_not_found_response("queue", uuid)
             existing = normalize_queue({**existing_gui, "uuid": uuid})
             proposed = {**existing, **changes}
             refuse_codel_with_pie(proposed)
@@ -476,6 +476,7 @@ class ToggleShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await toggle_shaper_resource(self.client, "queue", params or {})
 
@@ -496,6 +497,7 @@ class DeleteShaperQueueTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()

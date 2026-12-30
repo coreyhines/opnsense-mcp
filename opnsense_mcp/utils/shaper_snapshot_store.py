@@ -117,7 +117,6 @@ def build_restore_plan(snapshot: dict[str, Any]) -> dict[str, Any]:
         "pipes": pipes,
         "queues": queues,
         "rules": rules,
-        "settings": snapshot.get("settings_get", {}),
     }
 
 

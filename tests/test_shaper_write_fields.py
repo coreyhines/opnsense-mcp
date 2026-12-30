@@ -17,11 +17,19 @@ import pytest
 from opnsense_mcp.tools.shaper_pipes import (
     AddShaperPipeTool,
     DeleteShaperPipeTool,
+    GetShaperPipeTool,
     ListShaperPipesTool,
     SetShaperPipeTool,
     ToggleShaperPipeTool,
 )
-from opnsense_mcp.tools.shaper_queues import SetShaperQueueTool, ToggleShaperQueueTool
+from opnsense_mcp.tools.shaper_presets import ApplyShaperPresetTool
+from opnsense_mcp.tools.shaper_queues import (
+    AddShaperQueueTool,
+    DeleteShaperQueueTool,
+    GetShaperQueueTool,
+    SetShaperQueueTool,
+    ToggleShaperQueueTool,
+)
 from opnsense_mcp.tools.shaper_rules import (
     AddShaperRuleTool,
     DeleteShaperRuleTool,
@@ -31,13 +39,16 @@ from opnsense_mcp.tools.shaper_rules import (
     ToggleShaperRuleTool,
 )
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
-from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
+from opnsense_mcp.utils.shaper_mutation import (
+    capture_pre_mutation_snapshot,
+    plan_orphan_removal,
+)
 from opnsense_mcp.utils.shaper_normalize import normalize_rule
 from opnsense_mcp.utils.shaper_serialize import (
     flatten_gui_post_body,
     merge_flat_into_rule_api_post,
 )
-from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots
+from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots, get_snapshot
 from tests.shaper_model import MODEL
 
 PIPE = "11111111-1111-4111-8111-111111111111"
@@ -130,13 +141,18 @@ class FakeFirewall:
     def __init__(self) -> None:
         self.nodes = {kind: {UUIDS[kind]: dict(STORED[kind])} for kind in STORED}
         self.writes: list[tuple[str, dict[str, Any]]] = []
+        self.reconfigures = 0
+        self.disabled: set[str] = set()
 
     def _options(self, kind: str, field: str) -> tuple[str, ...] | None:
         if (kind, field) == ("queue", "pipe"):
             return tuple(self.nodes["pipe"])
         if (kind, field) == ("rule", "target"):
             return (*self.nodes["pipe"], *self.nodes["queue"])
-        return OPTIONS.get((kind, field))
+        options = OPTIONS.get((kind, field))
+        if options is not None and field.startswith("interface"):
+            return tuple(key for key in options if key not in self.disabled)
+        return options
 
     def _get(self, kind: str, uuid: str) -> dict[str, Any]:
         """``getNodes()``: option and list fields as selection maps."""
@@ -161,6 +177,11 @@ class FakeFirewall:
         """``setNodes()`` then validation; nothing is kept if a value is refused."""
         node = base | {k: v for k, v in post.items() if k in base}
         for field, value in node.items():
+            if isinstance(value, (dict, list)):
+                raise TypeError(
+                    f"Invalid input type for {field}: expected a single value"
+                )
+        for field, value in node.items():
             assert isinstance(value, str), f"{kind}.{field} posted as {value!r}"
             model = MODEL[kind][field]
             if not value and model.required:
@@ -183,6 +204,7 @@ class FakeFirewall:
     ) -> dict[str, Any]:
         parts = endpoint.strip("/").split("/")
         if parts[1] == "service":
+            self.reconfigures += parts[2] == "reconfigure"
             return {"status": "ok"}
         verb, _, noun = parts[2].partition("_")
         kind = noun.removesuffix("s")
@@ -192,7 +214,14 @@ class FakeFirewall:
                 {"uuid": uuid, **node, "%origin": "label"}
                 for uuid, node in self.nodes[kind].items()
             ]
-            return {"rows": rows, "rowCount": len(rows), "total": len(rows)}
+            size, current = kwargs["json"]["rowCount"], kwargs["json"]["current"]
+            page = rows[size * (current - 1) :][:size]
+            return {
+                "rows": page,
+                "rowCount": len(page),
+                "total": len(rows),
+                "current": current,
+            }
         if parts[2] == "get":
             tree = {
                 f"{k}s": {k: {uuid: self._get(k, uuid) for uuid in self.nodes[k]}}
@@ -201,13 +230,16 @@ class FakeFirewall:
             return {"ts": tree}
         if verb == "get":
             if args[0] not in self.nodes[kind]:
-                return {}
+                return []  # type: ignore[return-value]
             return {kind: self._get(kind, args[0])}
 
         assert method == "POST"
         post = kwargs.get("json") or {}
         self.writes.append((endpoint, copy.deepcopy(post)))
         if parts[2] == "set":
+            for kind, stored in self.nodes.items():
+                for uuid, node in post["ts"][f"{kind}s"][kind].items():
+                    self._store(kind, uuid, stored.get(uuid, DEFAULTS[kind]), node)
             return {"result": "saved"}
         if verb == "set":
             self._store(kind, args[0], self.nodes[kind][args[0]], post[kind])
@@ -366,28 +398,47 @@ async def test_update_changes_only_what_was_asked(
     resp = await tool(firewall).execute({"uuid": UUIDS[kind], "apply": False, **change})
     assert resp["status"] == "success", resp
     assert firewall.nodes[kind][UUIDS[kind]] == STORED[kind] | wire
+    assert firewall.writes[0][1] == {kind: wire}
 
 
-@pytest.mark.parametrize("empty", [{}, []])
-def test_a_selection_without_options_is_posted_blank(empty: Any) -> None:
-    post = flatten_gui_post_body({"interface2": empty, "sequence": "3"})
-    assert post == {"interface2": "", "sequence": "3"}
+@pytest.mark.asyncio
+async def test_update_does_not_clear_a_value_get_cannot_show(
+    firewall: FakeFirewall,
+) -> None:
+    """``get_rule`` offers enabled interfaces only, so a stored ``interface2``
+    that was disabled since reads as unset. OPNsense validates the whole rule
+    and refuses the update; posting the field back "as fetched" erased it."""
+    firewall.disabled = {"lan"}
+    resp = await SetShaperRuleTool(firewall).execute(
+        {"uuid": RULE, "description": "new", "apply": False}
+    )
+    assert firewall.writes[0][1] == {"rule": {"description": "new"}}
+    assert resp["status"] == "error"
+    assert firewall.nodes["rule"][RULE] == STORED["rule"]
 
 
-def test_an_unchanged_field_goes_back_as_fetched() -> None:
-    """Even one the flat view cannot hold: it reads ``interface`` as one value."""
-    fetched = {
-        "description": "old",
-        "interface": {
-            "lan": {"value": "LAN", "selected": 1},
-            "wan": {"value": "WAN", "selected": 1},
-        },
-    }
-    flat = normalize_rule(fetched) | {"description": "new"}
-    post = merge_flat_into_rule_api_post(fetched, flat)["rule"]
-    assert post["description"] == "new"
-    assert post["interface"] == "lan,wan"
-    assert "src_port" not in post
+@pytest.mark.asyncio
+async def test_restore_clears_a_value_get_cannot_show(firewall: FakeFirewall) -> None:
+    """The live rule reads as already blank, yet it is not."""
+    firewall.nodes["rule"][RULE]["interface2"] = ""
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"][RULE]["interface2"] = "lan"
+    firewall.disabled = {"lan"}
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "apply": False}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes["rule"][RULE] == STORED["rule"] | {"interface2": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_number_sent_as_text_is_not_a_change(firewall: FakeFirewall) -> None:
+    """Nothing would differ on the wire, and an empty post is refused."""
+    resp = await SetShaperPipeTool(firewall).execute(
+        {"uuid": PIPE, "bandwidth": "850", "apply": False}
+    )
+    assert resp["structured"]["idempotent"] is True
+    assert firewall.writes == []
 
 
 @pytest.mark.asyncio
@@ -553,3 +604,226 @@ async def test_every_model_scheduler_is_stored_as_given(
 def test_schema_offers_only_model_schedulers(tool: Any) -> None:
     offered = tool.input_schema["properties"]["scheduler"]["enum"]
     assert sorted(offered) == sorted(SCHEDULERS)
+
+
+# --- 6. restore runs to the end ---------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_restore_applies_what_it_put_back(firewall: FakeFirewall) -> None:
+    """Posting the ``settings/get`` tree back failed after the objects were saved."""
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"][RULE]["dst_port"] = "22"
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "apply": True}
+    )
+    assert resp["status"] == "success", resp
+    assert resp["structured"]["applied"] is True
+    assert firewall.reconfigures == 1
+    assert firewall.nodes == {k: {UUIDS[k]: STORED[k]} for k in STORED}
+
+
+@pytest.mark.asyncio
+async def test_restore_removes_confirmed_orphans_and_applies(
+    firewall: FakeFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    added = await AddShaperPipeTool(firewall).execute(
+        {"description": "late", "bandwidth": 10, "apply": False}
+    )
+    orphan = added["structured"]["pipe"]["uuid"]
+    args = {"snapshot_id": snapshot_id, "remove_orphans": True, "apply": True}
+    tool = RestoreShaperSnapshotTool(firewall)
+    plan = await tool.execute(args)
+    assert plan["structured"]["deletion_plan"]["pipes"] == [orphan]
+    resp = await tool.execute(args | {"confirm": plan["structured"]["confirm_token"]})
+    assert resp["status"] == "success", resp
+    assert resp["structured"]["orphans_removed"] == 1
+    assert resp["structured"]["applied"] is True
+    assert firewall.reconfigures == 1
+    assert list(firewall.nodes["pipe"]) == [PIPE]
+
+
+# --- 7. booleans sent as text -------------------------------------------------------
+
+UPDATES = [
+    ("pipe", SetShaperPipeTool, {"bandwidth": 900}),
+    ("queue", SetShaperQueueTool, {"weight": 10}),
+    ("rule", SetShaperRuleTool, {"description": "new"}),
+]
+ADDS = [
+    ("pipe", AddShaperPipeTool, {"description": "n", "bandwidth": 10}),
+    ("queue", AddShaperQueueTool, {"description": "n", "pipe_uuid": PIPE}),
+    (
+        "rule",
+        AddShaperRuleTool,
+        {"description": "n", "interface": "wan", "target_uuid": QUEUE},
+    ),
+]
+DELETES = [
+    ("pipe", DeleteShaperPipeTool),
+    ("queue", DeleteShaperQueueTool),
+    ("rule", DeleteShaperRuleTool),
+]
+PRESET = {"download_mbit": 100, "upload_mbit": 50}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool", "change"), UPDATES)
+async def test_update_reads_false_text_as_false(
+    firewall: FakeFirewall, kind: str, tool: Any, change: dict[str, Any]
+) -> None:
+    resp = await tool(firewall).execute(
+        {"uuid": UUIDS[kind], "enabled": "false", "apply": "false"}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes[kind][UUIDS[kind]]["enabled"] == "0"
+    assert resp["structured"][kind]["enabled"] is False
+    assert resp["structured"]["applied"] is False
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool", "fields"), ADDS)
+async def test_add_reads_false_text_as_false(
+    firewall: FakeFirewall, kind: str, tool: Any, fields: dict[str, Any]
+) -> None:
+    flags = {"enabled": "false", "apply": "0", "capture_snapshot": "false"}
+    if kind != "rule":
+        flags |= dict.fromkeys(
+            ("codel_enable", "codel_ecn_enable", "pie_enable"), "false"
+        )
+    resp = await tool(firewall).execute(fields | flags)
+    assert resp["status"] == "success", resp
+    assert not resp.get("snapshot_id")
+    node = firewall.nodes[kind][resp["structured"][kind]["uuid"]]
+    assert node["enabled"] == "0"
+    if kind != "rule":
+        assert node["codel_enable"] == node["codel_ecn_enable"] == "0"
+        assert node["pie_enable"] == "0"
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["codel_enable", "codel_ecn_enable", "pie_enable"])
+async def test_pipe_update_reads_false_text_as_false(
+    firewall: FakeFirewall, flag: str
+) -> None:
+    firewall.nodes["pipe"][PIPE][flag] = "1"
+    await SetShaperPipeTool(firewall).execute(
+        {"uuid": PIPE, flag: "false", "apply": False}
+    )
+    assert firewall.nodes["pipe"][PIPE][flag] == "0"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), DELETES)
+async def test_delete_with_apply_false_text_does_not_apply(
+    firewall: FakeFirewall, kind: str, tool: Any
+) -> None:
+    uuid = UUIDS[kind]
+    token = (await tool(firewall).execute({"uuid": uuid}))["structured"]
+    resp = await tool(firewall).execute(
+        {"uuid": uuid, "confirm": token["confirm_token"], "apply": "false"}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes[kind] == {}
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("kind", "tool"), TOGGLES)
+async def test_toggle_with_apply_false_text_does_not_apply(
+    firewall: FakeFirewall, kind: str, tool: Any
+) -> None:
+    await tool(firewall).execute({"uuid": UUIDS[kind], "apply": "false"})
+    assert firewall.nodes[kind][UUIDS[kind]]["enabled"] == "0"
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+async def test_restore_reads_false_text_as_false(firewall: FakeFirewall) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"]["late"] = dict(STORED["rule"])
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "remove_orphans": "false", "apply": "false"}
+    )
+    assert resp["status"] == "success", resp
+    assert "late" in firewall.nodes["rule"]
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+async def test_preset_with_apply_false_text_does_not_apply(
+    firewall: FakeFirewall,
+) -> None:
+    resp = await ApplyShaperPresetTool(firewall).execute(PRESET | {"apply": "false"})
+    assert resp["status"] == "success", resp
+    assert firewall.reconfigures == 0
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("flag", ["apply", "enabled"])
+@pytest.mark.parametrize("raw", ["maybe", "", 2, []])
+async def test_an_unreadable_boolean_is_refused_before_any_write(
+    firewall: FakeFirewall, flag: str, raw: Any
+) -> None:
+    calls: list[tuple[Any, dict[str, Any]]] = [
+        *((tool, {"uuid": UUIDS[k], **change}) for k, tool, change in UPDATES),
+        *((tool, dict(fields)) for _, tool, fields in ADDS),
+        *((tool, {"uuid": UUIDS[k]}) for k, tool in (*TOGGLES, *DELETES)),
+        (RestoreShaperSnapshotTool, {"snapshot_id": "x"}),
+        (ApplyShaperPresetTool, dict(PRESET)),
+    ]
+    for tool, params in calls:
+        resp = await tool(firewall).execute(params | {flag: raw})
+        assert resp["status"] == "error", tool
+        assert flag in resp["structured"]["error"], tool
+    assert firewall.writes == []
+
+
+# --- 8. more than one page of rows ----------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("count", [50, 51, 120])
+async def test_lists_and_snapshots_hold_every_row(
+    firewall: FakeFirewall, count: int
+) -> None:
+    """``rowCount`` counts the page and ``total`` the table. A snapshot cut at
+    one page made ``remove_orphans`` plan to delete the rows it lacked."""
+    late = {f"rule-{i}": dict(STORED["rule"]) for i in range(count - 1)}
+    firewall.nodes["rule"] |= late
+    listed = await ListShaperRulesTool(firewall).execute({})
+    assert listed["structured"]["count"] == count
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    snapshot = get_snapshot(snapshot_id)
+    assert snapshot is not None
+    assert {r["uuid"] for r in snapshot["search_rules"]} == {RULE, *late}
+    plan = await plan_orphan_removal(firewall, snapshot)
+    assert plan == {"rules": [], "queues": [], "pipes": []}
+
+
+# --- 9. an unknown uuid ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "tool", "params"),
+    [
+        *UPDATES,
+        ("pipe", GetShaperPipeTool, {}),
+        ("queue", GetShaperQueueTool, {}),
+        ("rule", GetShaperRuleTool, {}),
+    ],
+)
+async def test_an_unknown_uuid_is_not_found(
+    firewall: FakeFirewall, kind: str, tool: Any, params: dict[str, Any]
+) -> None:
+    """``get_*`` answers ``[]`` for it, and ``set_*`` would create the object."""
+    missing = "99999999-9999-4999-8999-999999999999"
+    resp = await tool(firewall).execute({"uuid": missing, **params})
+    assert resp["status"] == "error"
+    assert resp["structured"]["error"] == f"{kind} not found"
+    assert resp["structured"]["uuid"] == missing
+    assert firewall.writes == []

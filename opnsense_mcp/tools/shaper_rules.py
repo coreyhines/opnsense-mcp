@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
     SHAPER_LIST_SEARCH_SCHEMA,
+    fetch_shaper_node,
     parse_shaper_search_options,
     search_shaper_rules,
+    shaper_not_found_response,
 )
 from opnsense_mcp.utils.shaper_fields import (
     RULE_FIELDS,
@@ -46,6 +48,7 @@ from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     next_shaper_rule_sequence,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
     warn_lan_interface,
 )
@@ -262,11 +265,7 @@ class GetShaperRuleTool:
 
         try:
             if uuid:
-                resp = await self.client._make_request(
-                    "GET",
-                    f"/trafficshaper/settings/get_rule/{uuid}",
-                )
-                row = resp.get("rule") or {}
+                row = await fetch_shaper_node(self.client, "rule", uuid)
                 if row:
                     rule = normalize_rule({**row, "uuid": row.get("uuid", uuid)})
                 else:
@@ -328,6 +327,7 @@ class AddShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -412,6 +412,7 @@ class SetShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()
@@ -428,16 +429,18 @@ class SetShaperRuleTool:
             return refused_field_response(exc)
         hints: list[str] = []
         try:
-            gui_resp = await self.client._make_request(
-                "GET", f"/trafficshaper/settings/get_rule/{uuid}"
-            )
-            existing_gui = gui_resp.get("rule") or {}
+            existing_gui = await fetch_shaper_node(self.client, "rule", uuid)
+            if not existing_gui:
+                return shaper_not_found_response("rule", uuid)
             existing = normalize_rule({**existing_gui, "uuid": uuid})
             proposed = {**existing, **changes}
             lan_warn = warn_lan_interface(str(proposed.get("interface") or ""))
             if lan_warn:
                 hints.append(lan_warn)
-            if detect_idempotent_set(existing, proposed):
+            # ``get_rule`` hides an interface2 that was disabled since, so a clear
+            # can look like no change. It is posted without comparing.
+            clears_interface2 = changes.get("interface2", "") is None
+            if not clears_interface2 and detect_idempotent_set(existing, proposed):
                 return make_tool_response(
                     status=TOOL_STATUS_WARNING,
                     structured={"rule": existing, "idempotent": True},
@@ -461,6 +464,8 @@ class SetShaperRuleTool:
                 description=f"Before set rule {uuid}",
             )
             payload = merge_flat_into_rule_api_post(existing_gui, proposed, tmap)
+            if clears_interface2:
+                payload["rule"]["interface2"] = ""
             result = await self.client._make_request(
                 "POST", f"/trafficshaper/settings/set_rule/{uuid}", json=payload
             )
@@ -505,6 +510,7 @@ class ToggleShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         return await toggle_shaper_resource(self.client, "rule", params or {})
 
@@ -525,6 +531,7 @@ class DeleteShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()

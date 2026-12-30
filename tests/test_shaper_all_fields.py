@@ -206,6 +206,11 @@ def test_field_limits_match_the_model(kind: str, name: str) -> None:
     assert (spec.kind == "boolean") is (model.type == "BooleanField")
 
 
+def test_every_boolean_is_read_strictly() -> None:
+    flags = {name for kind, name in EVERY_FIELD if FIELDS[kind][name].kind == "boolean"}
+    assert flags <= set(shaper_write_helpers._WRITE_FLAGS)
+
+
 @pytest.mark.parametrize("kind", FIELDS)
 def test_the_value_table_covers_every_field(kind: str) -> None:
     assert VALUES[kind].keys() == FIELDS[kind].keys()
@@ -477,6 +482,20 @@ async def test_clear_blanks_the_field_and_no_other(
     assert firewall.nodes[kind][UUIDS[kind]] == start | {wire: ""}
     read = await GET[kind](firewall).execute({"uuid": UUIDS[kind]})
     assert resp["structured"][kind][name] == read["structured"][kind][name]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("change", [{"clear": ["interface2"]}, {"interface2": ""}])
+async def test_clear_reaches_a_value_get_cannot_show(
+    firewall: FakeFirewall, change: dict[str, Any]
+) -> None:
+    """A disabled interface2 reads as unset, so a comparison sees no change."""
+    firewall.disabled = {"lan"}
+    resp = await SetShaperRuleTool(firewall).execute(
+        {"uuid": UUIDS["rule"], "apply": False, **change}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes["rule"][UUIDS["rule"]] == STORED["rule"] | {"interface2": ""}
 
 
 @pytest.mark.asyncio

@@ -8,14 +8,14 @@ OPNsense MVC models render a node differently on read and write:
   and must never be posted back;
 * scalars come back as strings (``"1"`` / ``"0"`` / ``""``).
 
-A ``set*`` POST replaces the whole node, so any field omitted from the payload
-is reset to its model default. Partial updates must therefore fetch the node,
-overlay the caller's changes, and write every remaining field back unchanged.
-
-The traffic-shaper modules solved the same problem for their own models; see
-:func:`opnsense_mcp.utils.shaper_normalize.selected_enum` and the template merge
-described in :mod:`opnsense_mcp.utils.shaper_serialize`. This module generalises
-it so any MVC resource can round-trip.
+These helpers fetch the node, overlay the caller's changes, and write every
+remaining field back. For an endpoint built on the stock ``setBase``, that is
+not required: ``BaseField::setNodes`` touches only the keys it is sent, so an
+omitted field keeps its stored value (read in the 26.7 sources). It is also not
+lossless, because a stored option that is no longer valid reads as unselected
+and is written back blank. The traffic shaper therefore posts changed fields
+only; see :mod:`opnsense_mcp.utils.shaper_serialize`. Controllers that override
+the setter have not been checked.
 
 No I/O; no OPNsense API calls.
 """
