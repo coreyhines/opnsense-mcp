@@ -311,6 +311,150 @@
       "type": "object"
     }
   },
+  "cake_retry": {
+    "description": "Let the plugin load dummynet-st again after a kernel panic or repeated unclean shutdowns made it keep the module out: clears the crash markers and reloads the shaper at once. If the module caused the crash, the firewall can crash again. Use it when action='cake_status' reports subtick.retry_available",
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  "cake_settings": {
+    "description": "Get the general CAKE settings: sub-tick release (subtick), its interval (release_us) and scope (subtick_scope), and keep_tag",
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  "cake_status": {
+    "description": "CAKE runtime state from the os-cake plugin: kernel module loaded and usable or why not, pipes running CAKE, plugin warnings, sub-tick module state and whether statistics are available",
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  "create_cake": {
+    "description": "Set a shaper pipe to use CAKE (applies by default). Refuses a pipe that has a mask, already has a CAKE entry, or is the direct target of an enabled rule. Omitted fields take the plugin's defaults: enabled, diffserv3, triple-isolate, ECN on",
+    "inputSchema": {
+      "properties": {
+        "ack_filter": {
+          "description": "Drop redundant TCP ACKs. Unset is off",
+          "enum": [
+            "ack-filter",
+            "ack-filter-aggressive"
+          ],
+          "type": "string"
+        },
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "Note stored on the entry",
+          "type": "string"
+        },
+        "diffserv": {
+          "description": "How DSCP sorts packets into priority tins",
+          "enum": [
+            "besteffort",
+            "diffserv3",
+            "diffserv4",
+            "diffserv8",
+            "precedence"
+          ],
+          "type": "string"
+        },
+        "ecn": {
+          "description": "Mark ECN capable packets instead of dropping them",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Whether the pipe uses CAKE. Off, it uses its own scheduler",
+          "type": "boolean"
+        },
+        "framing": {
+          "description": "Link framing, overriding the link type",
+          "enum": [
+            "noatm",
+            "atm",
+            "ptm"
+          ],
+          "type": "string"
+        },
+        "ingress": {
+          "description": "Charge drops to the bandwidth, for a download pipe",
+          "type": "boolean"
+        },
+        "isolation": {
+          "description": "How bandwidth is shared between hosts and flows",
+          "enum": [
+            "triple-isolate",
+            "dual-srchost",
+            "dual-dsthost",
+            "flows",
+            "hosts",
+            "srchost",
+            "dsthost",
+            "flowblind"
+          ],
+          "type": "string"
+        },
+        "link": {
+          "description": "Link type preset for the per-packet overhead",
+          "enum": [
+            "ethernet",
+            "docsis",
+            "pppoe-ptm",
+            "bridged-ptm",
+            "pppoe-vcmux",
+            "pppoe-llcsnap",
+            "pppoa-vcmux",
+            "pppoa-llc",
+            "bridged-vcmux",
+            "bridged-llcsnap",
+            "ipoa-vcmux",
+            "ipoa-llcsnap",
+            "conservative"
+          ],
+          "type": "string"
+        },
+        "memlimit": {
+          "description": "Queue memory limit in MB. Unset is automatic",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mpu": {
+          "description": "Minimum packet size in bytes, overriding the link type",
+          "maximum": 256,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overhead": {
+          "description": "Bytes added per packet, overriding the link type",
+          "maximum": 256,
+          "minimum": -64,
+          "type": "integer"
+        },
+        "pipe": {
+          "description": "Uuid of the shaper pipe to schedule with CAKE",
+          "type": "string"
+        },
+        "wash": {
+          "description": "Clear DSCP after classifying",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pipe"
+      ],
+      "type": "object"
+    }
+  },
   "create_wg_peer": {
     "description": "Create a WireGuard peer. Takes the peer's public key; never generates or returns a private key. Stages by default",
     "inputSchema": {
@@ -350,6 +494,30 @@
         "name",
         "pubkey",
         "instances"
+      ],
+      "type": "object"
+    }
+  },
+  "delete_cake": {
+    "description": "Delete a CAKE entry; its pipe returns to its own scheduler. Needs the confirm token of a first call. Applies by default",
+    "inputSchema": {
+      "properties": {
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "confirm": {
+          "description": "Token of the first call",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "CAKE entry uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid"
       ],
       "type": "object"
     }
@@ -655,6 +823,21 @@
       "type": "object"
     }
   },
+  "get_cake": {
+    "description": "Get one stored CAKE entry by its uuid (from action='list_cake')",
+    "inputSchema": {
+      "properties": {
+        "uuid": {
+          "description": "CAKE entry uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "type": "object"
+    }
+  },
   "get_logs": {
     "description": "Get firewall logs with optional filtering",
     "inputSchema": {
@@ -835,6 +1018,14 @@
   },
   "list_bgp_neighbors": {
     "description": "List BGP neighbours and their settings",
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  "list_cake": {
+    "description": "List the stored CAKE entries, one per shaper pipe set to use CAKE. Stored settings only; action='cake_status' says what runs",
     "inputSchema": {
       "properties": {},
       "required": [],
@@ -3655,6 +3846,180 @@
         "kind",
         "enabled"
       ],
+      "type": "object"
+    }
+  },
+  "update_cake": {
+    "description": "Change a CAKE entry by uuid (applies by default). Only the fields passed change. enabled=false returns the pipe to its own scheduler. Use clear_fields to empty an optional field",
+    "inputSchema": {
+      "properties": {
+        "ack_filter": {
+          "description": "Drop redundant TCP ACKs. Unset is off",
+          "enum": [
+            "ack-filter",
+            "ack-filter-aggressive"
+          ],
+          "type": "string"
+        },
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "clear_fields": {
+          "description": "Optional CAKE fields to empty",
+          "items": {
+            "enum": [
+              "link",
+              "overhead",
+              "mpu",
+              "framing",
+              "ack_filter",
+              "memlimit"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "Note stored on the entry",
+          "type": "string"
+        },
+        "diffserv": {
+          "description": "How DSCP sorts packets into priority tins",
+          "enum": [
+            "besteffort",
+            "diffserv3",
+            "diffserv4",
+            "diffserv8",
+            "precedence"
+          ],
+          "type": "string"
+        },
+        "ecn": {
+          "description": "Mark ECN capable packets instead of dropping them",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Whether the pipe uses CAKE. Off, it uses its own scheduler",
+          "type": "boolean"
+        },
+        "framing": {
+          "description": "Link framing, overriding the link type",
+          "enum": [
+            "noatm",
+            "atm",
+            "ptm"
+          ],
+          "type": "string"
+        },
+        "ingress": {
+          "description": "Charge drops to the bandwidth, for a download pipe",
+          "type": "boolean"
+        },
+        "isolation": {
+          "description": "How bandwidth is shared between hosts and flows",
+          "enum": [
+            "triple-isolate",
+            "dual-srchost",
+            "dual-dsthost",
+            "flows",
+            "hosts",
+            "srchost",
+            "dsthost",
+            "flowblind"
+          ],
+          "type": "string"
+        },
+        "link": {
+          "description": "Link type preset for the per-packet overhead",
+          "enum": [
+            "ethernet",
+            "docsis",
+            "pppoe-ptm",
+            "bridged-ptm",
+            "pppoe-vcmux",
+            "pppoe-llcsnap",
+            "pppoa-vcmux",
+            "pppoa-llc",
+            "bridged-vcmux",
+            "bridged-llcsnap",
+            "ipoa-vcmux",
+            "ipoa-llcsnap",
+            "conservative"
+          ],
+          "type": "string"
+        },
+        "memlimit": {
+          "description": "Queue memory limit in MB. Unset is automatic",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mpu": {
+          "description": "Minimum packet size in bytes, overriding the link type",
+          "maximum": 256,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overhead": {
+          "description": "Bytes added per packet, overriding the link type",
+          "maximum": 256,
+          "minimum": -64,
+          "type": "integer"
+        },
+        "pipe": {
+          "description": "Uuid of the shaper pipe to schedule with CAKE",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "CAKE entry uuid",
+          "type": "string"
+        },
+        "wash": {
+          "description": "Clear DSCP after classifying",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "type": "object"
+    }
+  },
+  "update_cake_settings": {
+    "description": "Change the general CAKE settings (applies by default). Only the fields passed change. subtick=true replaces the whole dummynet kernel module with dummynet-st, a beta fork, for every shaper pipe",
+    "inputSchema": {
+      "properties": {
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "keep_tag": {
+          "description": "Let traffic shaped inbound skip ipfw on output",
+          "type": "boolean"
+        },
+        "release_us": {
+          "description": "Longest wait for release in microseconds",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "subtick": {
+          "description": "Release packets between clock ticks, using dummynet-st, a beta fork of the dummynet kernel module",
+          "type": "boolean"
+        },
+        "subtick_scope": {
+          "description": "Load dummynet-st while a CAKE entry is enabled (cake) or while the shaper has any pipe (all)",
+          "enum": [
+            "cake",
+            "all"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
       "type": "object"
     }
   }
