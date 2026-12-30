@@ -95,7 +95,7 @@ def strict_write_flags(
 # Session-scoped delete confirmation tokens
 # ---------------------------------------------------------------------------
 
-# Map: (resource_type, uuid) -> {"token": str, "expires": float}
+# Map: (resource_type, uuid) -> {"token": str, "expires": float, "covers": str}
 _delete_tokens: dict[tuple[str, str], dict[str, Any]] = {}
 
 
@@ -110,13 +110,17 @@ def _clean_expired_tokens() -> None:
         del _delete_tokens[key]
 
 
-def issue_delete_confirm_token(resource_type: str, uuid: str) -> dict[str, str]:
+def issue_delete_confirm_token(
+    resource_type: str, uuid: str, covers: str = ""
+) -> dict[str, str]:
     """Issue a one-time-use confirmation token for deleting a shaper resource.
 
     Returns a dict with ``token`` and a human-readable ``message`` that the
     agent can use to instruct the user before proceeding with deletion.
 
     *resource_type* should be one of ``"pipe"``, ``"queue"``, or ``"rule"``.
+    *covers* names a side effect the caller was told about. The token is valid
+    only while that is still the side effect.
     """
     _clean_expired_tokens()
 
@@ -125,6 +129,7 @@ def issue_delete_confirm_token(resource_type: str, uuid: str) -> dict[str, str]:
     _delete_tokens[key] = {
         "token": token,
         "expires": time.time() + _DELETE_TOKEN_TTL_SECONDS,
+        "covers": covers,
     }
 
     return {
@@ -138,7 +143,7 @@ def issue_delete_confirm_token(resource_type: str, uuid: str) -> dict[str, str]:
 
 
 def validate_delete_confirm_token(
-    resource_type: str, uuid: str, confirm: str | None
+    resource_type: str, uuid: str, confirm: str | None, covers: str = ""
 ) -> bool:
     """Validate a delete confirmation token.
 
@@ -156,7 +161,7 @@ def validate_delete_confirm_token(
     del _delete_tokens[key]
 
     expected_token = stored["token"]
-    return confirm == expected_token
+    return confirm == expected_token and stored["covers"] == covers
 
 
 # ---------------------------------------------------------------------------

@@ -100,21 +100,100 @@ async def test_a_deleted_chain_comes_back_with_every_field(
 
     assert result["status"] == "success", result
     assert result["structured"]["applied"] is True
-    new = {r["snapshot_uuid"]: r["uuid"] for r in result["structured"]["recreated"]}
-    assert set(new) == {PIPE, QUEUE, RULE, DOWN_ENTRY}
-    assert new[PIPE] != PIPE
-    # OPNsense numbers a new pipe or queue itself.
-    renumbered = {"number": "10009"}
-    assert firewall.nodes == {
-        "pipe": {new[PIPE]: {**before["pipe"][PIPE], **renumbered}},
-        "queue": {
-            new[QUEUE]: {**before["queue"][QUEUE], **renumbered, "pipe": new[PIPE]}
-        },
-        "rule": {new[RULE]: {**before["rule"][RULE], "target": new[QUEUE]}},
-    }
-    # The entry keeps its uuid and follows the pipe to its new one.
-    assert firewall.entries == {DOWN_ENTRY: {**entry, "pipe": new[PIPE]}}
-    assert list(firewall.sched) == ["10009"]
+    recreated = result["structured"]["recreated"]
+    assert {r["uuid"] for r in recreated} == {PIPE, QUEUE, RULE, DOWN_ENTRY}
+    assert all(r["uuid"] == r["snapshot_uuid"] for r in recreated)
+    assert firewall.nodes == before
+    assert firewall.entries == {DOWN_ENTRY: entry}
+    assert list(firewall.sched) == ["10000"]
+
+
+async def _delete_chain(firewall: ShaperFirewall) -> None:
+    await delete(DeleteCakeTool(firewall), DOWN_ENTRY)
+    await delete(DeleteShaperRuleTool(firewall), RULE)
+    await delete(DeleteShaperQueueTool(firewall), QUEUE)
+    await delete(DeleteShaperPipeTool(firewall), PIPE)
+
+
+async def test_restoring_twice_leaves_cake_on_the_pipe_with_the_traffic(
+    firewall: ShaperFirewall,
+) -> None:
+    """The second restore made a second chain and moved the CAKE entry to it.
+
+    The older rule still caught the traffic, so CAKE saw none of it, and the
+    answer was `applied: true`.
+    """
+    before = copy.deepcopy((firewall.nodes, firewall.entries, firewall.sched))
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    await _delete_chain(firewall)
+
+    first = await restore(firewall, snapshot_id)
+    store.clear_snapshots()
+    second = await restore(firewall, snapshot_id)
+
+    assert first["structured"]["applied"] is True, first
+    assert second["structured"]["applied"] is True, second
+    assert second["structured"]["recreated"] == []
+    assert (firewall.nodes, firewall.entries, firewall.sched) == before
+
+
+async def test_a_number_taken_since_is_not_used_twice(
+    firewall: ShaperFirewall,
+) -> None:
+    """Two pipes with one number would be one dummynet pipe."""
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    newer = {**firewall.pipes[PIPE], "description": "Upload pipe"}
+    await _delete_chain(firewall)
+    firewall.pipes[SECOND] = newer
+
+    for _ in range(2):
+        result = await restore(firewall, snapshot_id)
+
+        assert result["structured"]["applied"] is True, result
+        assert firewall.pipes[SECOND]["number"] == "10000"
+        assert firewall.pipes[PIPE]["number"] == "10001"
+        assert list(firewall.sched) == ["10001"]
+
+
+async def test_a_restore_that_stops_halfway_says_what_is_saved(
+    firewall: ShaperFirewall,
+) -> None:
+    before = copy.deepcopy((firewall.nodes, firewall.entries))
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    await _delete_chain(firewall)
+    firewall.http_errors = {"/trafficshaper/settings/set_rule": 500}
+
+    failed = await restore(firewall, snapshot_id)
+
+    assert failed["status"] == "error"
+    assert failed["structured"]["applied"] is False
+    assert failed["structured"]["pending_changes"] is True
+    actions = [r["action"] for r in failed["structured"]["partial_results"]]
+    assert actions == ["add_pipe", "add_queue"]
+
+    firewall.http_errors = {}
+    retried = await restore(firewall, snapshot_id)
+
+    assert retried["structured"]["applied"] is True, retried
+    assert (firewall.nodes, firewall.entries) == before
+
+
+@pytest.mark.parametrize(("field", "old"), [("memlimit", "8"), ("link", "ethernet")])
+async def test_a_restored_value_the_kernel_did_not_take_is_not_applied(
+    firewall: ShaperFirewall, field: str, old: str
+) -> None:
+    """With every pipe disabled the reload does nothing, and still answers ok."""
+    firewall.entries[DOWN_ENTRY].update(overhead="", mpu="", framing="")
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.entries[DOWN_ENTRY][field] = old
+    firewall._reload()
+    firewall.kernel_stuck = True
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "warning"
+    assert result["structured"]["applied"] is False
+    assert result["structured"]["cake_verification"]["verification"] == "mismatch"
 
 
 async def test_a_changed_entry_is_put_back_and_an_equal_one_left(
@@ -272,7 +351,7 @@ async def test_the_write_that_captured_no_cake_says_so(
 ) -> None:
     firewall.http_errors = {"/cake/": 403}
     added = await AddShaperPipeTool(firewall).execute(
-        {"description": "p", "bandwidth": 10}
+        {"description": "p", "bandwidth": 10, "apply": False}
     )
 
     assert added["status"] == "success"
@@ -301,7 +380,8 @@ async def test_unreadable_at_restore_puts_the_shaper_back_and_warns(
     firewall.pipes[PIPE]["bandwidth"] = "1"
     firewall.http_errors = {"/cake/": 403}
 
-    result = await restore(firewall, snapshot_id)
+    # The plugin is there but unreadable, so the reload may change the module.
+    result = await confirmed(firewall, snapshot_id)
 
     assert firewall.pipes[PIPE]["bandwidth"] == "850"
     assert result["status"] == "warning"

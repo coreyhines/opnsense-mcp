@@ -101,6 +101,26 @@ ENTRY_DEFAULTS = {
 }
 
 
+# cake_presets[] of ipfw-cake.patch: overhead, mpu, framing. The patch leaves the
+# mpu of most presets alone, which is 0 when nothing else sets it.
+LINK_PRESETS = {
+    "": ("0", "0", "noatm"),
+    "conservative": ("48", "0", "atm"),
+    "ethernet": ("38", "84", "noatm"),
+    "docsis": ("18", "64", "noatm"),
+    "pppoe-ptm": ("30", "0", "ptm"),
+    "bridged-ptm": ("22", "0", "ptm"),
+    "ipoa-vcmux": ("8", "0", "atm"),
+    "ipoa-llcsnap": ("16", "0", "atm"),
+    "bridged-vcmux": ("24", "0", "atm"),
+    "bridged-llcsnap": ("32", "0", "atm"),
+    "pppoa-vcmux": ("10", "0", "atm"),
+    "pppoa-llc": ("14", "0", "atm"),
+    "pppoe-vcmux": ("32", "0", "atm"),
+    "pppoe-llcsnap": ("40", "0", "atm"),
+}
+
+
 def option_node(options: dict[str, str], selected: str) -> dict[str, Any]:
     """An OptionField or ModelRelationField as getNodes() renders it."""
     return {
@@ -172,6 +192,8 @@ class CakeFirewall:
         self.module_reason = ""
         self.fork_reason = ""
         self.fork_held = False
+        # False once an upgrade replaced the module file behind a loaded one.
+        self.fork_current = True
         self.keep_tag_blockers: list[str] = []
         self.reconfigure_answer: dict[str, Any] = {"status": "ok"}
         self.kernel_stuck = False
@@ -180,6 +202,7 @@ class CakeFirewall:
         # The running state.
         self.sched: dict[str, str] = {}
         self.fork_loaded = False
+        self.module_swaps = 0
         self.release_us: int | None = None
         self.tag_on = False
         self.calls: list[tuple[str, str, Any]] = []
@@ -212,8 +235,7 @@ class CakeFirewall:
     @staticmethod
     def _line(row: dict[str, str]) -> str:
         """ipfw-cake.patch, get_extra_parms()."""
-        presets = {"": ("0", "0", "noatm"), "docsis": ("18", "64", "noatm")}
-        preset = presets.get(row["link"], ("38", "84", "noatm"))
+        preset = LINK_PRESETS[row["link"]]
         words = [
             "CAKE",
             row["diffserv"],
@@ -241,9 +263,12 @@ class CakeFirewall:
         needed = bool(wanted) or (
             self.general["subtick_scope"] == "all" and bool(self.pipes)
         )
-        self.fork_loaded = (
-            needed and self.general["subtick"] == "1" and not self.fork_reason
-        )
+        fork = needed and self.general["subtick"] == "1" and not self.fork_reason
+        # load_dummynet(): any change of module flushes every pipe.
+        if fork != self.fork_loaded or (fork and not self.fork_current):
+            self.module_swaps += 1
+            self.fork_current = True
+        self.fork_loaded = fork
         self.release_us = (
             min(int(self.general["release_us"]), 1000) if self.fork_loaded else None
         )
@@ -264,7 +289,7 @@ class CakeFirewall:
             "builtin": False,
             "held": self.fork_held,
             "usable": self.fork_reason == "",
-            "current": True if self.fork_loaded else None,
+            "current": self.fork_current if self.fork_loaded else None,
             "enabled": self.general["subtick"] == "1",
             "release_us": int(self.general["release_us"]),
             "scope": self.general["subtick_scope"],

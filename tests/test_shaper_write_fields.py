@@ -39,6 +39,7 @@ from opnsense_mcp.tools.shaper_rules import (
     ToggleShaperRuleTool,
 )
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
+from opnsense_mcp.utils.api import RequestError
 from opnsense_mcp.utils.shaper_mutation import (
     capture_pre_mutation_snapshot,
     plan_orphan_removal,
@@ -203,8 +204,16 @@ class FakeFirewall:
         self, method: str, endpoint: str, **kwargs: Any
     ) -> dict[str, Any]:
         parts = endpoint.strip("/").split("/")
+        if parts[0] == "cake":
+            raise RequestError("HTTP 404: Endpoint not found")
         if parts[1] == "service":
             self.reconfigures += parts[2] == "reconfigure"
+            if parts[2] == "statistics":
+                items = [
+                    {"type": "pipe", "uuid": uuid, "pipe": pipe["number"]}
+                    for uuid, pipe in self.nodes["pipe"].items()
+                ]
+                return {"status": "ok", "items": items}
             return {"status": "ok"}
         verb, _, noun = parts[2].partition("_")
         kind = noun.removesuffix("s")
@@ -243,11 +252,17 @@ class FakeFirewall:
                     self._store(kind, uuid, stored.get(uuid, DEFAULTS[kind]), node)
             return {"result": "saved"}
         if verb == "set":
-            self._store(kind, args[0], self.nodes[kind][args[0]], post[kind])
+            # setBase is an upsert: an unknown uuid becomes a new record. Unlike
+            # add_*, nothing assigns its number.
+            base = self.nodes[kind].get(args[0], DEFAULTS[kind])
+            self._store(kind, args[0], base, post[kind])
             return {"result": "saved"}
         if verb == "add":
             uuid = f"44444444-4444-4444-8444-{len(self.writes):012d}"
-            number = {} if kind == "rule" else {"number": "10009"}
+            # newPipeNumber(): never one that is in use.
+            taken = {node.get("number") for node in self.nodes[kind].values()}
+            free = next(n for n in range(10009, 10099) if str(n) not in taken)
+            number = {} if kind == "rule" else {"number": str(free)}
             overlay = {"origin": "TrafficShaper", **number}
             self._store(kind, uuid, DEFAULTS[kind], post[kind] | overlay)
             return {"result": "saved", "uuid": uuid}

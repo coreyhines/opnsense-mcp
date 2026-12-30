@@ -10,6 +10,7 @@ from __future__ import annotations
 import functools
 import logging
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Any
 
 from opnsense_mcp.utils.api import APIError
@@ -33,6 +34,7 @@ from opnsense_mcp.utils.shaper_cake import (
     SETTINGS_SET,
     CakeError,
     CakeState,
+    Written,
     cake_request,
     cake_schedulers,
     cleared_values,
@@ -48,6 +50,15 @@ from opnsense_mcp.utils.shaper_cake import (
     subtick_needed,
     verify_runtime,
     wire_values,
+)
+from opnsense_mcp.utils.shaper_module import (
+    CONFIRM_SCHEMA,
+    NO_CHANGE,
+    ModuleChange,
+    confirm_change,
+    confirm_delete,
+    module_change,
+    staged_hint,
 )
 from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
 from opnsense_mcp.utils.shaper_types import (
@@ -149,6 +160,8 @@ async def _finish(
     hints: list[str] | None = None,
     released: set[str] | None = None,
     check_subtick: bool = False,
+    written: Written | None = None,
+    change: ModuleChange = NO_CHANGE,
 ) -> dict[str, Any]:
     """Apply a finished write when asked, and report what the kernel runs.
 
@@ -156,6 +169,7 @@ async def _finish(
     error: a failed or unconfirmed apply is a warning with ``applied`` false.
     """
     hints = list(hints or [])
+    structured = {**structured, **change.fields()}
     if not _should_apply(params):
         return make_tool_response(
             status=TOOL_STATUS_SUCCESS,
@@ -166,7 +180,7 @@ async def _finish(
                 "verification": "not_run",
             },
             summary=f"{summary} Stored, not applied.",
-            hints=hints,
+            hints=hints + staged_hint(change),
             snapshot_id=snapshot_id,
         )
     try:
@@ -187,7 +201,10 @@ async def _finish(
             snapshot_id=snapshot_id,
         )
     fields, more = await verify_runtime(
-        client, released=released or set(), check_subtick=check_subtick
+        client,
+        released=released or set(),
+        check_subtick=check_subtick or bool(change),
+        written=written,
     )
     return make_tool_response(
         status=TOOL_STATUS_SUCCESS if fields["applied"] else TOOL_STATUS_WARNING,
@@ -205,6 +222,21 @@ async def _finish(
         hints=hints + more,
         snapshot_id=snapshot_id,
     )
+
+
+async def _gate(
+    client: Any,
+    params: dict[str, Any],
+    action: str,
+    live: CakeState,
+    after: CakeState,
+    hints: list[str] | None = None,
+) -> tuple[ModuleChange, dict[str, Any] | None]:
+    """What the reload does to the dummynet module, and the question to stop with."""
+    change = await module_change(client, live, after)
+    if not _should_apply(params):
+        return change, None
+    return change, confirm_change(change, params, action=action, hints=hints)
 
 
 _ENTRY_PROPERTIES: dict[str, Any] = {
@@ -437,6 +469,7 @@ class CreateCakeTool:
             **_ENTRY_PROPERTIES,
             "enabled": {**_ENTRY_PROPERTIES["enabled"], "default": True},
             "apply": _APPLY_PROPERTY,
+            "confirm": CONFIRM_SCHEMA,
         },
         "required": ["pipe"],
     }
@@ -455,6 +488,12 @@ class CreateCakeTool:
             raise CakeError("pipe is required: the uuid of a shaper pipe")
         state = await read_state(self.client)
         refuse_unsuitable_pipe(state, values["pipe"])
+        after = replace(state, entries={**state.entries, "new": values})
+        change, question = await _gate(
+            self.client, params, "create CAKE entry", state, after
+        )
+        if question is not None:
+            return question
         snapshot_id = await capture_pre_mutation_snapshot(
             self.client, description=f"Before create CAKE entry on {values['pipe']}"
         )
@@ -472,6 +511,8 @@ class CreateCakeTool:
             snapshot_id=snapshot_id,
             hints=pipe_hints(state, values["pipe"]),
             released={values["pipe"]} if disabled else None,
+            written=Written(entries={uuid: values}),
+            change=change,
         )
 
 
@@ -495,6 +536,7 @@ class UpdateCakeTool:
                 "description": "Optional CAKE fields to empty",
             },
             "apply": _APPLY_PROPERTY,
+            "confirm": CONFIRM_SCHEMA,
         },
         "required": ["uuid"],
     }
@@ -523,17 +565,25 @@ class UpdateCakeTool:
             refuse_unsuitable_pipe(state, new_pipe, entry_uuid=uuid)
             hints = pipe_hints(state, new_pipe)
 
-        # set_pipe gets the whole entry, so fields not passed keep their value.
-        merged = merge_for_set(stored, changes)
+        after = replace(
+            state, entries={**state.entries, uuid: merge_for_set(stored, changes)}
+        )
+        change, question = await _gate(
+            self.client, params, f"update CAKE entry {uuid}", state, after
+        )
+        if question is not None:
+            return question
         snapshot_id = await capture_pre_mutation_snapshot(
             self.client, description=f"Before update CAKE entry {uuid}"
         )
+        # Only the changes: setBase keeps what it is not sent, and posting back
+        # what was read before would undo an edit made since.
         answer = await cake_request(
             self.client,
             "POST",
             f"{SET_PIPE}/{uuid}",
             call_class="write",
-            json={"pipe": merged},
+            json={"pipe": changes},
         )
         _require_result(answer, "saved")
         return await _finish(
@@ -548,6 +598,8 @@ class UpdateCakeTool:
             snapshot_id=snapshot_id,
             hints=hints,
             released={old_pipe, new_pipe},
+            written=Written(entries={uuid: changes}),
+            change=change,
         )
 
 
@@ -581,14 +633,18 @@ class DeleteCakeTool:
         state = await read_state(self.client)
         uuid, stored = _find_entry(state, params)
         previous = present_entry(uuid, stored, state)
-        confirm = str(params.get("confirm") or "")
-        if not validate_delete_confirm_token("CAKE entry", uuid, confirm):
-            token = issue_delete_confirm_token("CAKE entry", uuid)
-            return make_tool_response(
-                status=TOOL_STATUS_CONFIRMATION_REQUIRED,
-                structured={"confirm_token": token["token"], "entry": previous},
-                summary=f"**Confirmation required.** {token['message']}",
-            )
+        rest = {key: row for key, row in state.entries.items() if key != uuid}
+        change, question = await confirm_delete(
+            self.client,
+            "CAKE entry",
+            uuid,
+            params.get("confirm"),
+            apply=_should_apply(params),
+            alter=lambda live: replace(live, entries=rest),
+        )
+        if question is not None:
+            question["structured"]["entry"] = previous
+            return question
         snapshot_id = await capture_pre_mutation_snapshot(
             self.client, description=f"Before delete CAKE entry {uuid}"
         )
@@ -603,6 +659,7 @@ class DeleteCakeTool:
             structured={"uuid": uuid, "previous": previous},
             snapshot_id=snapshot_id,
             released={stored.get("pipe", "")},
+            change=change,
         )
 
 
@@ -666,6 +723,7 @@ class UpdateCakeSettingsTool:
                 "description": "Let traffic shaped inbound skip ipfw on output",
             },
             "apply": _APPLY_PROPERTY,
+            "confirm": CONFIRM_SCHEMA,
         },
         "required": [],
     }
@@ -696,23 +754,30 @@ class UpdateCakeSettingsTool:
             hints.append(SUBTICK_ON_HINT)
         elif changes.get("subtick") == "0" and state.general.get("subtick") == "1":
             hints.append(SUBTICK_OFF_HINT)
-        after = CakeState(merged, state.entries, state.pipes)
+        after = replace(state, general=merged)
         if merged.get("subtick") == "1" and not subtick_needed(after):
             hints.append(
                 "Nothing needs dummynet-st yet, so the stock module stays loaded. "
                 "It loads once a CAKE entry is enabled, or a pipe exists with "
                 "subtick_scope all."
             )
+        change, question = await _gate(
+            self.client, params, "update CAKE settings", state, after, hints
+        )
+        if question is not None:
+            return question
         snapshot_id = await capture_pre_mutation_snapshot(
             self.client, description="Before update CAKE settings"
         )
-        # `general` alone: naming `pipes` here would write the entries too.
+        # `general` alone: naming `pipes` here would write the entries too. Only the
+        # changes: posting back an earlier read could turn sub-tick on again after
+        # someone turned it off.
         answer = await cake_request(
             self.client,
             "POST",
             SETTINGS_SET,
             call_class="write",
-            json={"cake": {"general": merged}},
+            json={"cake": {"general": changes}},
         )
         _require_result(answer, "saved")
         return await _finish(
@@ -727,6 +792,8 @@ class UpdateCakeSettingsTool:
             snapshot_id=snapshot_id,
             hints=hints,
             check_subtick=True,
+            written=Written(general=changes),
+            change=change,
         )
 
 
@@ -766,12 +833,15 @@ class CakeRetryTool:
                 status=TOOL_STATUS_CONFIRMATION_REQUIRED,
                 structured={
                     "confirm_token": token,
+                    "applied": False,
                     "held": subtick.get("held"),
                     "reason": reason,
                 },
-                summary="**Confirmation required.** This loads dummynet-st again"
+                summary="**Confirmation required.** This loads dummynet-st, a beta "
+                "fork of the dummynet kernel module, again"
                 + (f", which was kept out because: {reason}" if reason else "")
-                + ". If the module caused the crash, the firewall can crash "
+                + ". Loading it removes every pipe, queue and scheduler and builds "
+                "them again. If the module caused the crash, the firewall can crash "
                 f"again. Repeat the call with confirm `{token}`.",
             )
         try:
@@ -780,7 +850,11 @@ class CakeRetryTool:
             explained = explain_cake_error(exc)
             if explained.code in (PLUGIN_MISSING, PRIVILEGE_MISSING):
                 raise explained from exc
-            return _error(f"the retry did not complete: {exc}", "apply_failed")
+            return _error(
+                f"the retry did not complete: {exc}. The crash hold may be lifted "
+                "all the same; check action='cake_status'",
+                "apply_failed",
+            )
         fields, hints = await verify_runtime(
             self.client, released=set(), check_subtick=True
         )

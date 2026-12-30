@@ -22,6 +22,13 @@ from opnsense_mcp.utils.shaper_fields import (
     refused_field_response,
     update_properties,
 )
+from opnsense_mcp.utils.shaper_module import (
+    CONFIRM_SCHEMA,
+    confirm_delete,
+    gate_reload,
+    with_pipe,
+    without_pipe,
+)
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
@@ -304,6 +311,7 @@ class AddShaperPipeTool:
         "properties": {
             **create_properties(PIPE_FIELDS),
             "apply": {"type": "boolean", "default": True},
+            "confirm": CONFIRM_SCHEMA,
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
         },
@@ -336,6 +344,17 @@ class AddShaperPipeTool:
                 hints=hints,
             )
         try:
+            change, question = await gate_reload(
+                self.client,
+                params,
+                action="add pipe",
+                apply=apply,
+                alter=with_pipe(
+                    "new", enabled=bool(flat["enabled"]), mask=flat.get("mask")
+                ),
+            )
+            if question is not None:
+                return question
             snapshot_id = await mutation_snapshot_for_tool(
                 self.client,
                 params,
@@ -364,6 +383,7 @@ class AddShaperPipeTool:
         summary = f"**Added pipe** `{flat.get('description')}` (UUID `{pipe_uuid}`)."
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=summary,
@@ -383,6 +403,7 @@ class SetShaperPipeTool:
             "uuid": {"type": "string"},
             **update_properties(PIPE_FIELDS),
             "apply": {"type": "boolean", "default": True},
+            "confirm": CONFIRM_SCHEMA,
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
         },
@@ -435,6 +456,17 @@ class SetShaperPipeTool:
                     summary="**Warning:** Pipe unchanged (identical set request).",
                     hints=["No changes applied; payload matches existing config."],
                 )
+            change, question = await gate_reload(
+                self.client,
+                params,
+                action="set pipe",
+                apply=apply,
+                alter=with_pipe(
+                    uuid, enabled=bool(proposed["enabled"]), mask=proposed.get("mask")
+                ),
+            )
+            if question is not None:
+                return question
             snapshot_id = await mutation_snapshot_for_tool(
                 self.client,
                 params,
@@ -462,6 +494,7 @@ class SetShaperPipeTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=f"**Updated pipe** `{proposed.get('description')}` (`{uuid}`).",
@@ -479,6 +512,7 @@ class ToggleShaperPipeTool:
         "properties": {
             "uuid": {"type": "string"},
             "enabled": TOGGLE_ENABLED_SCHEMA,
+            "confirm": CONFIRM_SCHEMA,
             "apply": {"type": "boolean", "default": True},
         },
         "required": ["uuid"],
@@ -522,15 +556,11 @@ class DeleteShaperPipeTool:
                 structured={"error": "client and uuid required"},
                 summary="**Error:** Client and `uuid` required.",
             )
-        if not validate_delete_confirm_token("pipe", uuid, str(confirm or "")):
-            token_info = issue_delete_confirm_token("pipe", uuid)
-            return make_tool_response(
-                status=TOOL_STATUS_CONFIRMATION_REQUIRED,
-                structured={
-                    "confirm_token": token_info["token"],
-                },
-                summary=f"**Confirmation required.** {token_info['message']}",
-            )
+        change, question = await confirm_delete(
+            self.client, "pipe", uuid, confirm, apply=apply, alter=without_pipe(uuid)
+        )
+        if question is not None:
+            return question
         try:
             snapshot_id = await capture_pre_mutation_snapshot(
                 self.client, description=f"Before delete pipe {uuid}"
@@ -553,6 +583,7 @@ class DeleteShaperPipeTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=f"**Deleted pipe** `{uuid}`.",

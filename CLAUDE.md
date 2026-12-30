@@ -270,6 +270,7 @@ Nine more run as tests:
 | `test_every_delete_either_confirms_or_says_why_not` | a delete takes no confirm token and no reason is recorded for it |
 | `test_deploy_runtime_paths.py` | a quadlet mounts a path no install step creates, or backups are unset or read-only |
 | `test_ssh_known_hosts.py` | the host-key check accepts a listed name presenting the wrong key |
+| `test_shaper_module_gate.py` | a shaper write whose reload changes the dummynet kernel module runs without a confirm token |
 | `test_shaper_kernel_sync.py` | an applied delete reports success while the kernel still holds the pipe |
 | `test_shaper_all_fields.py` | a shaper model field is neither writable nor listed in the docs as excluded, or its range or options differ from the model |
 | `test_apply_ula_reports_verification_failure` | an applied RA change reports success while the serving daemon does not match |

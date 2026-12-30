@@ -26,15 +26,15 @@ from opnsense_mcp.utils.shaper_cake import (
     CakeError,
     CakeState,
     ShaperPipe,
+    Written,
     cake_request,
     present_general,
     read_state,
-    read_status,
-    subtick_needed,
     unavailable,
 )
 from opnsense_mcp.utils.shaper_cake import DEL_PIPE as DEL_ENTRY
-from opnsense_mcp.utils.shaper_normalize import normalize_pipe, parse_boolish
+from opnsense_mcp.utils.shaper_module import NO_CHANGE, ModuleChange, module_change
+from opnsense_mcp.utils.shaper_normalize import normalize_pipe
 
 # The general settings that decide which dummynet module is loaded.
 MODULE_SETTINGS = ("subtick", "subtick_scope")
@@ -55,8 +55,10 @@ class CakePlan:
     kept: list[str] = field(default_factory=list)
     # Sub-tick settings that differ and are not restored.
     not_restored: dict[str, dict[str, Any]] = field(default_factory=dict)
-    # "load" or "unload" when the reload will change the dummynet module.
-    module: str = ""
+    # What the reload will do to the dummynet module.
+    module: ModuleChange = NO_CHANGE
+    # Filled in by restore_cake.
+    written: Written = field(default_factory=Written)
     # The snapshot holds something this restore does not put back.
     incomplete: bool = False
     # Entries were captured, but CAKE exists and cannot be read now.
@@ -79,7 +81,7 @@ class CakePlan:
     def needs_check(self) -> bool:
         """Whether the kernel has a CAKE state to compare after the reload."""
         if self.live is None:
-            return self.unread
+            return self.unread or bool(self.module)
         return bool(self.live.entries or self.entries or self.module)
 
     def report(self) -> dict[str, Any]:
@@ -91,9 +93,7 @@ class CakePlan:
             fields["not_in_snapshot"] = self.kept
         if self.not_restored:
             fields["not_restored"] = self.not_restored
-        if self.module:
-            fields["dummynet_module_change"] = self.module
-        return fields
+        return {**fields, **self.module.fields()}
 
     def hints(self) -> list[str]:
         """What the caller should know beside the report."""
@@ -183,22 +183,6 @@ def _changed(plan: CakePlan, uuid: str, row: dict[str, str]) -> bool:
     return stored is None or any(stored.get(k) != v for k, v in row.items())
 
 
-async def _module_change(client: Any, live: CakeState, after: CakeState) -> str:
-    """Whether the next reload loads or unloads dummynet-st."""
-    try:
-        subtick = (await read_status(client))["subtick"]
-        loaded = bool(subtick.get("loaded"))
-        # Held back after a crash, or not installed: a reload will not load it.
-        usable = subtick.get("usable") is not False
-    except READ_ERRORS:
-        on = parse_boolish(live.general.get("subtick"))
-        loaded, usable = on and subtick_needed(live), True
-    wanted = parse_boolish(after.general.get("subtick")) and subtick_needed(after)
-    if wanted == loaded or (wanted and not usable):
-        return ""
-    return "load" if wanted else "unload"
-
-
 async def plan_cake_restore(
     client: Any,
     snapshot: dict[str, Any],
@@ -221,15 +205,17 @@ async def plan_cake_restore(
     try:
         plan.live = await read_state(client)
     except READ_ERRORS as exc:
+        availability, reason = unavailable(exc)
+        if availability != CAKE_NOT_INSTALLED:
+            plan.module = ModuleChange("unknown", reason)
         if captured:
-            availability, reason = unavailable(exc)
             # Without entries there is nothing to miss once the plugin is gone.
             plan.incomplete = plan.relevant = (
                 bool(captured["entries"]) or availability != CAKE_NOT_INSTALLED
             )
             plan.unread = plan.incomplete and availability != CAKE_NOT_INSTALLED
             plan.left_alone = f"CAKE cannot be read now ({reason})"
-        elif unavailable(exc)[0] != CAKE_NOT_INSTALLED:
+        elif availability != CAKE_NOT_INSTALLED:
             plan.relevant = True
         return plan
 
@@ -261,7 +247,7 @@ async def plan_cake_restore(
     else:
         plan.relevant = plan.relevant or bool(live.entries)
     _refuse_conflicts(plan, after, pipe_orphans)
-    plan.module = await _module_change(client, live, after)
+    plan.module = await module_change(client, live, after)
     return plan
 
 
@@ -279,14 +265,12 @@ async def _write(
 async def restore_cake(
     client: Any,
     plan: CakePlan,
-    uuid_map: dict[str, str],
     results: list[dict[str, Any]],
 ) -> int:
     """Carry out *plan* and return how many entries and settings were written.
 
-    *uuid_map* gives the new uuid of each pipe that was recreated. An entry
-    keeps its uuid: set_pipe creates an entry it does not know under the uuid
-    it was sent.
+    Pipes and entries keep their uuid: set_pipe creates what it does not know
+    under the uuid it was sent. So the pipe an entry names is there by now.
     """
     if plan.left_alone or plan.live is None:
         return 0
@@ -295,19 +279,21 @@ async def restore_cake(
         answer = await _write(client, f"{DEL_ENTRY}/{uuid}", "deleted")
         results.append({"action": "del_cake_entry", "uuid": uuid, "result": answer})
 
-    pending: dict[str, dict[str, str]] = {}
-    for uuid, row in plan.entries.items():
-        pipe = row.get("pipe", "")
-        wanted = {**row, "pipe": uuid_map.get(pipe, pipe)}
-        if _changed(plan, uuid, wanted):
-            pending[uuid] = wanted
+    pending = {
+        uuid: row for uuid, row in plan.entries.items() if _changed(plan, uuid, row)
+    }
+    changed = {
+        uuid: {k: v for k, v in row.items() if live.get(uuid, {}).get(k) != v}
+        for uuid, row in pending.items()
+    }
+    plan.written = Written(entries=changed, general=plan.general)
 
     # A pipe takes one entry, so entries that traded pipes block each other.
     # The one in the way is deleted and written back below.
-    taken = {row["pipe"] for row in pending.values()}
+    taken = {row.get("pipe", "") for row in pending.values()}
     for uuid, row in pending.items():
         current = live.get(uuid, {}).get("pipe")
-        if current and current != row["pipe"] and current in taken:
+        if current and current != row.get("pipe") and current in taken:
             answer = await _write(client, f"{DEL_ENTRY}/{uuid}", "deleted")
             results.append({"action": "free_cake_pipe", "uuid": uuid, "result": answer})
 

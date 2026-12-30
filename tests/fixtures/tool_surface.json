@@ -48,6 +48,10 @@
           "description": "CoDel target delay in ms (1-10000)",
           "type": "integer"
         },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
+        },
         "delay_ms": {
           "description": "Added propagation delay in ms (1-3000)",
           "type": "integer"
@@ -152,6 +156,10 @@
           "description": "CoDel target delay in ms (1-10000)",
           "type": "integer"
         },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
+        },
         "description": {
           "description": "Name of the queue",
           "type": "string"
@@ -209,6 +217,10 @@
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
+        },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
         },
         "description": {
           "default": "",
@@ -365,7 +377,12 @@
   "apply_shaper": {
     "description": "Apply pending traffic shaper configuration via service/reconfigure",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     }
@@ -377,6 +394,10 @@
         "apply": {
           "default": true,
           "type": "boolean"
+        },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
         },
         "download_mbit": {
           "type": "number"
@@ -556,6 +577,10 @@
           "default": true,
           "description": "Reload the shaper now and check the result (default true)",
           "type": "boolean"
+        },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
         },
         "description": {
           "description": "Note stored on the entry",
@@ -3544,6 +3569,10 @@
           "description": "CoDel target delay in ms (1-10000)",
           "type": "integer"
         },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
+        },
         "delay_ms": {
           "description": "Added propagation delay in ms (1-3000)",
           "type": "integer"
@@ -3651,6 +3680,10 @@
           "description": "CoDel target delay in ms (1-10000)",
           "type": "integer"
         },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
+        },
         "description": {
           "description": "Name of the queue",
           "type": "string"
@@ -3713,6 +3746,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
         },
         "description": {
           "description": "Name of the rule",
@@ -4185,6 +4222,10 @@
           "default": true,
           "type": "boolean"
         },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
+        },
         "enabled": {
           "description": "Target state. Omitted, the current state is flipped.",
           "type": "boolean"
@@ -4207,6 +4248,10 @@
           "default": true,
           "type": "boolean"
         },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
+        },
         "enabled": {
           "description": "Target state. Omitted, the current state is flipped.",
           "type": "boolean"
@@ -4228,6 +4273,10 @@
         "apply": {
           "default": true,
           "type": "boolean"
+        },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
         },
         "enabled": {
           "description": "Target state. Omitted, the current state is flipped.",
@@ -4309,6 +4358,10 @@
             "type": "string"
           },
           "type": "array"
+        },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
         },
         "description": {
           "description": "Note stored on the entry",
@@ -4424,6 +4477,10 @@
           "default": true,
           "description": "Reload the shaper now and check the result (default true)",
           "type": "boolean"
+        },
+        "confirm": {
+          "description": "Token of a first call. Only asked for when the reload would change the dummynet kernel module",
+          "type": "string"
         },
         "keep_tag": {
           "description": "Let traffic shaped inbound skip ipfw on output",

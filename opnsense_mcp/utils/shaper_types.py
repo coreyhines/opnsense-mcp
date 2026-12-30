@@ -177,6 +177,7 @@ class ShaperToolResponse(TypedDict, total=False):
     snapshot_id: str
     snapshot_persisted: bool
     baseline_id: str
+    confirm_token: str
 
 
 def make_tool_response(
@@ -212,6 +213,10 @@ def make_tool_response(
             resp["hints"] = [*resp["hints"], *notes]
     if baseline_id is not None:
         resp["baseline_id"] = baseline_id
+    # Every other tool of this server returns its token at the top level, and
+    # callers look for it there. It also stays in `structured`.
+    if token := structured.get("confirm_token"):
+        resp["confirm_token"] = token
     return resp
 
 

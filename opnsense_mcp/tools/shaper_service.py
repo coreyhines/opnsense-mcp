@@ -14,6 +14,7 @@ from opnsense_mcp.utils.shaper_cake import (
     CAKE_UNREADABLE,
     cake_schedulers,
     read_view,
+    verify_runtime,
 )
 from opnsense_mcp.utils.shaper_interpret import (
     format_statistics_summary,
@@ -21,10 +22,16 @@ from opnsense_mcp.utils.shaper_interpret import (
     label_schedulers,
     store_baseline,
 )
+from opnsense_mcp.utils.shaper_module import (
+    CONFIRM_SCHEMA,
+    confirm_change,
+    predict_reload,
+)
 from opnsense_mcp.utils.shaper_types import (
     TOOL_STATUS_CONFIRMATION_REQUIRED,
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
+    TOOL_STATUS_WARNING,
     make_tool_response,
 )
 from opnsense_mcp.utils.shaper_write_helpers import (
@@ -144,7 +151,7 @@ class ApplyShaperTool:
     description = "Apply pending traffic shaper configuration via service/reconfigure"
     input_schema: dict[str, Any] = {
         "type": "object",
-        "properties": {},
+        "properties": {"confirm": CONFIRM_SCHEMA},
         "required": [],
     }
 
@@ -154,7 +161,6 @@ class ApplyShaperTool:
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         from opnsense_mcp.utils.shaper_mutation import reconfigure_shaper
 
-        _ = params
         if not self.client:
             return make_tool_response(
                 status=TOOL_STATUS_ERROR,
@@ -162,6 +168,10 @@ class ApplyShaperTool:
                 summary="**Error:** No client.",
             )
         try:
+            change, live = await predict_reload(self.client)
+            question = confirm_change(change, params or {}, action="apply shaper")
+            if question is not None:
+                return question
             result = await reconfigure_shaper(self.client)
         except Exception as exc:
             logger.exception("Failed to apply shaper")
@@ -182,10 +192,32 @@ class ApplyShaperTool:
                 },
                 summary=f"**Error:** Traffic shaper reconfigure failed — {msg}",
             )
+        structured: dict[str, Any] = {
+            "reconfigure_result": result,
+            "applied": True,
+            **change.fields(),
+            # Nothing compares their values with the running shaper.
+            "not_checked": ["pipes", "queues", "rules"],
+        }
+        summary = "**Traffic shaper reconfigure** completed."
+        hints: list[str] = []
+        if change or (live is not None and live.entries):
+            # The plugin falls back without failing the reload.
+            fields, hints = await verify_runtime(
+                self.client, released=set(), check_subtick=True
+            )
+            structured["applied"] = fields.pop("applied")
+            structured["cake_verification"] = fields
+            if not structured["applied"]:
+                structured["config_applied"] = True
+                summary += f" CAKE is not confirmed live: {fields['reason']}"
         return make_tool_response(
-            status=TOOL_STATUS_SUCCESS,
-            structured={"reconfigure_result": result, "applied": True},
-            summary="**Traffic shaper reconfigure** completed.",
+            status=TOOL_STATUS_SUCCESS
+            if structured["applied"]
+            else TOOL_STATUS_WARNING,
+            structured=structured,
+            summary=summary,
+            hints=hints,
         )
 
 
@@ -218,7 +250,10 @@ class FlushReloadShaperTool:
         reconfigure it does not regenerate the config from the settings.
         """
         # Imported here, as in ApplyShaperTool: shaper_mutation imports the tools.
-        from opnsense_mcp.utils.shaper_mutation import reconfigure_shaper
+        from opnsense_mcp.utils.shaper_mutation import (
+            loaded_pipe_fields,
+            reconfigure_shaper,
+        )
 
         params = params or {}
         if not self.client:
@@ -228,15 +263,22 @@ class FlushReloadShaperTool:
                 summary="**Error:** No client.",
             )
         confirm = str(params.get("confirm") or "")
-        if not validate_delete_confirm_token("flushreload", "", confirm):
-            token = issue_delete_confirm_token("flushreload", "")["token"]
+        # The wrapper reads the stored settings here too, staged ones included.
+        change, _live = await predict_reload(self.client)
+        if not validate_delete_confirm_token("flushreload", "", confirm, change.kind):
+            token = issue_delete_confirm_token("flushreload", "", change.kind)["token"]
+            effect = f" In doing so, {change.effect}" if change else ""
             return make_tool_response(
                 status=TOOL_STATUS_CONFIRMATION_REQUIRED,
-                structured={"confirm_token": token, "applied": False},
+                structured={
+                    **change.fields(),
+                    "confirm_token": token,
+                    "applied": False,
+                },
                 summary=(
                     "**Confirmation required.** This flushes every ipfw rule and "
-                    "reloads the shaper, which interrupts shaping briefly. Call "
-                    f"again with `confirm` = `{token}`."
+                    "reloads the shaper, which interrupts shaping briefly."
+                    f"{effect} Call again with `confirm` = `{token}`."
                 ),
             )
         try:
@@ -253,12 +295,26 @@ class FlushReloadShaperTool:
                     "The flush may have run, so check shaper(action='statistics')."
                 ),
             )
+        fields = await loaded_pipe_fields(self.client)
+        hints = [
+            "OPNsense reports only the last of the three steps (ipfw "
+            "reload). shaper(action='statistics') shows what is loaded."
+        ]
+        if change and fields["applied"]:
+            cake, more = await verify_runtime(
+                self.client, released=set(), check_subtick=True
+            )
+            fields["applied"] = cake.pop("applied")
+            fields["cake_verification"] = cake
+            if not fields["applied"]:
+                fields["reason"] = cake["reason"]
+            hints += more
         return make_tool_response(
-            status=TOOL_STATUS_SUCCESS,
-            structured={"flushreload_result": result, "applied": True},
-            summary="**Traffic shaper flush and reload** completed.",
-            hints=[
-                "OPNsense reports only the last of the three steps (ipfw "
-                "reload). shaper(action='statistics') shows what is loaded."
-            ],
+            status=TOOL_STATUS_SUCCESS if fields["applied"] else TOOL_STATUS_WARNING,
+            structured={"flushreload_result": result, **change.fields(), **fields},
+            summary="**Traffic shaper flush and reload** completed."
+            if fields["applied"]
+            else "**Traffic shaper flush and reload** ran, but is not confirmed "
+            f"live: {fields['reason']}",
+            hints=hints,
         )

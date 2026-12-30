@@ -299,6 +299,11 @@ class MockOPNsenseClient:
 
         if action == "set_pipe":
             uuid_val = endpoint.rsplit("/", 1)[-1]
+            if uuid_val not in pipes:
+                # setBase is an upsert: an unknown uuid becomes a new record.
+                pipes[uuid_val] = {"_uuid_ref": uuid_val}
+                rows.append({"uuid": uuid_val, **(payload or {})})
+                search_pipes["rowCount"] = len(rows)
             if uuid_val in pipes:
                 row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
                 if row_ref and payload:
@@ -368,6 +373,11 @@ class MockOPNsenseClient:
 
         if action == "set_queue":
             uuid_val = endpoint.rsplit("/", 1)[-1]
+            if uuid_val not in queues:
+                # setBase is an upsert: an unknown uuid becomes a new record.
+                queues[uuid_val] = {"_uuid_ref": uuid_val}
+                rows.append({"uuid": uuid_val, **(payload or {})})
+                search_queues["rowCount"] = len(rows)
             if uuid_val in queues:
                 row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
                 if row_ref and payload:
@@ -438,6 +448,11 @@ class MockOPNsenseClient:
 
         if action == "set_rule":
             uuid_val = endpoint.rsplit("/", 1)[-1]
+            if uuid_val not in rules:
+                # setBase is an upsert: an unknown uuid becomes a new record.
+                rules[uuid_val] = {"_uuid_ref": uuid_val}
+                rows.append({"uuid": uuid_val, **(payload or {})})
+                search_rules["rowCount"] = len(rows)
             if uuid_val in rules:
                 row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
                 if row_ref and payload:

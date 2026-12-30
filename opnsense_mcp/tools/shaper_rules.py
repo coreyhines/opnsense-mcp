@@ -21,6 +21,11 @@ from opnsense_mcp.utils.shaper_fields import (
     refused_field_response,
     update_properties,
 )
+from opnsense_mcp.utils.shaper_module import (
+    CONFIRM_SCHEMA,
+    confirm_delete,
+    gate_reload,
+)
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
@@ -318,6 +323,7 @@ class AddShaperRuleTool:
         "properties": {
             **create_properties(RULE_FIELDS),
             "apply": {"type": "boolean", "default": True},
+            "confirm": CONFIRM_SCHEMA,
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
         },
@@ -361,6 +367,14 @@ class AddShaperRuleTool:
                     },
                     summary=f"**Error:** Target `{target_uuid}` not found.",
                 )
+            change, question = await gate_reload(
+                self.client,
+                params,
+                action="add rule",
+                apply=bool(params.get("apply", True)),
+            )
+            if question is not None:
+                return question
             snapshot_id = await mutation_snapshot_for_tool(
                 self.client,
                 params,
@@ -386,6 +400,7 @@ class AddShaperRuleTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=bool(params.get("apply", True)),
             summary=f"**Added rule** `{flat.get('description')}` (UUID `{rule_uuid}`).",
@@ -403,6 +418,7 @@ class SetShaperRuleTool:
             "uuid": {"type": "string"},
             **update_properties(RULE_FIELDS),
             "apply": {"type": "boolean", "default": True},
+            "confirm": CONFIRM_SCHEMA,
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
         },
@@ -458,6 +474,14 @@ class SetShaperRuleTool:
                     },
                     summary=f"**Error:** Target `{proposed['target_uuid']}` not found.",
                 )
+            change, question = await gate_reload(
+                self.client,
+                params,
+                action="set rule",
+                apply=apply,
+            )
+            if question is not None:
+                return question
             snapshot_id = await mutation_snapshot_for_tool(
                 self.client,
                 params,
@@ -483,6 +507,7 @@ class SetShaperRuleTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=f"**Updated rule** `{proposed.get('description')}` (`{uuid}`).",
@@ -499,6 +524,7 @@ class ToggleShaperRuleTool:
         "properties": {
             "uuid": {"type": "string"},
             "enabled": TOGGLE_ENABLED_SCHEMA,
+            "confirm": CONFIRM_SCHEMA,
             "apply": {
                 "type": "boolean",
                 "default": True,
@@ -543,15 +569,11 @@ class DeleteShaperRuleTool:
                 structured={"error": "client and uuid required"},
                 summary="**Error:** Client and `uuid` required.",
             )
-        if not validate_delete_confirm_token("rule", uuid, str(confirm or "")):
-            token_info = issue_delete_confirm_token("rule", uuid)
-            return make_tool_response(
-                status=TOOL_STATUS_CONFIRMATION_REQUIRED,
-                structured={
-                    "confirm_token": token_info["token"],
-                },
-                summary=f"**Confirmation required.** {token_info['message']}",
-            )
+        change, question = await confirm_delete(
+            self.client, "rule", uuid, confirm, apply=apply
+        )
+        if question is not None:
+            return question
         try:
             snapshot_id = await capture_pre_mutation_snapshot(
                 self.client, description=f"Before delete rule {uuid}"
@@ -573,6 +595,7 @@ class DeleteShaperRuleTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=f"**Deleted rule** `{uuid}`.",
