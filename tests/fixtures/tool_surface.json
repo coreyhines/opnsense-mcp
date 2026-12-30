@@ -312,9 +312,14 @@
     }
   },
   "cake_retry": {
-    "description": "Let the plugin load dummynet-st again after a kernel panic or repeated unclean shutdowns made it keep the module out: clears the crash markers and reloads the shaper at once. If the module caused the crash, the firewall can crash again. Use it when action='cake_status' reports subtick.retry_available",
+    "description": "Let the plugin load dummynet-st again after a kernel panic or repeated unclean shutdowns made it keep the module out: clears the crash markers and reloads the shaper at once. If the module caused the crash, the firewall can crash again. Use it when action='cake_status' reports subtick.retry_available. Needs the confirm token of a first call",
     "inputSchema": {
-      "properties": {},
+      "properties": {
+        "confirm": {
+          "description": "Token of the first call",
+          "type": "string"
+        }
+      },
       "required": [],
       "type": "object"
     }

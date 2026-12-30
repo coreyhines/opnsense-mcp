@@ -599,12 +599,41 @@ def test_bad_settings_are_refused_before_any_request(
     assert firewall.calls == []
 
 
+def _confirmed_retry(firewall: CakeFirewall) -> dict[str, Any]:
+    """Retry with the token of a first call."""
+    token = body(call(firewall, "cake_retry"))["confirm_token"]
+    return call(firewall, "cake_retry", confirm=token)
+
+
+@pytest.mark.parametrize("params", [{}, {"confirm": "guess"}])
+def test_retry_without_the_token_posts_nothing(
+    firewall: CakeFirewall, params: dict[str, Any]
+) -> None:
+    firewall.general["subtick"] = "1"
+    firewall.fork_held, firewall.fork_reason = True, "a boot ended in a panic"
+    firewall._reload()
+    call(firewall, "cake_retry")
+    result = call(firewall, "cake_retry", **params)
+
+    assert result["status"] == "confirmation_required"
+    assert body(result)["reason"] == "a boot ended in a panic"
+    assert endpoints(firewall) == []
+
+
+def test_a_retry_that_fails_is_an_error(firewall: CakeFirewall) -> None:
+    firewall.http_errors = {"/cake/service/retry": 500}
+    result = _confirmed_retry(firewall)
+
+    assert result["status"] == "error"
+    assert body(result)["error_code"] == "apply_failed"
+
+
 def test_retry_lifts_the_hold_and_verifies(firewall: CakeFirewall) -> None:
     firewall.general["subtick"] = "1"
     firewall.fork_held, firewall.fork_reason = True, "a boot ended in a panic"
     firewall._reload()
     before = body(call(firewall, "cake_status"))
-    result = call(firewall, "cake_retry")
+    result = _confirmed_retry(firewall)
 
     assert before["subtick"]["retry_available"] is True
     assert endpoints(firewall) == ["/cake/service/retry"]
@@ -617,7 +646,7 @@ def test_retry_that_does_not_load_the_fork_is_not_applied(
     firewall.general["subtick"] = "1"
     firewall.fork_reason = "dummynet-st is not installed"
     firewall._reload()
-    result = call(firewall, "cake_retry")
+    result = _confirmed_retry(firewall)
 
     assert body(result)["applied"] is False
     assert result["status"] == "warning"
@@ -679,8 +708,7 @@ def test_a_missing_plugin_and_a_missing_privilege_are_told_apart(
     result = call(_real_client(firewall, status), action, **params)
 
     assert result["status"] == "error"
-    expected = "apply_failed" if (action, status) == ("cake_retry", 500) else code
-    assert body(result)["error_code"] == expected
+    assert body(result)["error_code"] == code
 
 
 def test_a_403_from_the_shaper_is_not_blamed_on_the_cake_privilege(

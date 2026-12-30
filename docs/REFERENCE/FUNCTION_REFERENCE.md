@@ -497,7 +497,7 @@ that says which one is missing. The other shaper actions do not use the plugin.
 | `update_cake` | Change only the fields passed, including `enabled`. Can also empty optional fields |
 | `delete_cake` | Return the pipe to its own scheduler; needs a `confirm` token |
 | `cake_settings` / `update_cake_settings` | Sub-tick release, its interval and scope, and skipping ipfw on output. Sub-tick release replaces the whole dummynet module with a beta fork |
-| `cake_retry` | Clear the crash markers that keep dummynet-st out, and reload the shaper |
+| `cake_retry` | Clear the crash markers that keep dummynet-st out, and reload the shaper; needs a `confirm` token |
 
 The plugin's reload answers ok even when CAKE cannot run and each pipe keeps its
 own scheduler. `applied` is therefore true only when the plugin's status shows

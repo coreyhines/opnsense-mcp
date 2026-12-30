@@ -748,9 +748,15 @@ class CakeRetryTool:
         "unclean shutdowns made it keep the module out: clears the crash markers "
         "and reloads the shaper at once. If the module caused the crash, the "
         "firewall can crash again. Use it when action='cake_status' reports "
-        "subtick.retry_available"
+        "subtick.retry_available. Needs the confirm token of a first call"
     )
-    input_schema: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {
+            "confirm": {"type": "string", "description": "Token of the first call"},
+        },
+        "required": [],
+    }
 
     def __init__(self, client: Any) -> None:
         """Keep the API client."""
@@ -758,7 +764,25 @@ class CakeRetryTool:
 
     @_enveloped
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        """Post the retry, then verify the loaded module."""
+        """Ask for confirmation, then post the retry and verify the module."""
+        confirm = str((params or {}).get("confirm") or "")
+        subtick = (await read_status(self.client))["subtick"]
+        if not validate_delete_confirm_token("CAKE retry", "", confirm):
+            # The helper's message speaks of a delete, so only its token is used.
+            token = issue_delete_confirm_token("CAKE retry", "")["token"]
+            reason = subtick.get("reason") or None
+            return make_tool_response(
+                status=TOOL_STATUS_CONFIRMATION_REQUIRED,
+                structured={
+                    "confirm_token": token,
+                    "held": subtick.get("held"),
+                    "reason": reason,
+                },
+                summary="**Confirmation required.** This loads dummynet-st again"
+                + (f", which was kept out because: {reason}" if reason else "")
+                + ". If the module caused the crash, the firewall can crash "
+                f"again. Repeat the call with confirm `{token}`.",
+            )
         try:
             answer = await run_apply(self.client, SERVICE_RETRY)
         except ApplyError as exc:
