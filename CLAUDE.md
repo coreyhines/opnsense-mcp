@@ -271,6 +271,7 @@ Nine more run as tests:
 | `test_deploy_runtime_paths.py` | a quadlet mounts a path no install step creates, or backups are unset or read-only |
 | `test_ssh_known_hosts.py` | the host-key check accepts a listed name presenting the wrong key |
 | `test_shaper_kernel_sync.py` | an applied delete reports success while the kernel still holds the pipe |
+| `test_shaper_all_fields.py` | a shaper model field is neither writable nor listed in the docs as excluded, or its range or options differ from the model |
 | `test_apply_ula_reports_verification_failure` | an applied RA change reports success while the serving daemon does not match |
 | `test_npt_refuses_trackif_as_the_external_side` | an NPT rule is written with no external prefix, so it loads and translates nothing |
 | `test_reconcile_npt_never_writes_an_empty_external_prefix` | reconcile blanks a rule whose interface has lost its delegation |

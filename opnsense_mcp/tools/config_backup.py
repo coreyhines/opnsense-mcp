@@ -20,8 +20,9 @@ import hashlib
 import logging
 import os
 import re
-from pathlib import Path
 from typing import Any
+
+from opnsense_mcp.utils.backup_dir import BackupDirError, backup_dir
 
 logger = logging.getLogger(__name__)
 
@@ -264,26 +265,10 @@ class DownloadConfigTool(_BackupToolBase):
         if not self.client:
             return self._no_client()
 
-        target_dir = os.environ.get("OPNSENSE_BACKUP_DIR", "").strip()
-        if not target_dir:
-            return {
-                "status": "error",
-                "error": (
-                    "OPNSENSE_BACKUP_DIR is not set. Point it at a directory "
-                    "outside the git repository to store configuration backups."
-                ),
-            }
-
-        destination = Path(target_dir).expanduser().resolve()
-        repo_root = Path(__file__).resolve().parents[2]
-        if destination == repo_root or repo_root in destination.parents:
-            return {
-                "status": "error",
-                "error": (
-                    f"Refusing to write a firewall configuration inside the "
-                    f"repository ({destination}). Choose a path outside it."
-                ),
-            }
+        try:
+            destination = backup_dir()
+        except BackupDirError as exc:
+            return {"status": "error", "error": str(exc)}
 
         provider = params.get("provider") or DEFAULT_PROVIDER
         revision = params.get("revision") or None

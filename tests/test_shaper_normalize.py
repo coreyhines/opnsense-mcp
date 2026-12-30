@@ -405,10 +405,13 @@ def test_normalize_rule_from_search_row_empty_interface2_is_none():
     assert rule["interface2"] is None
 
 
-def test_normalize_rule_from_search_row_empty_source_port_is_none():
-    rows = load("search_rules.json")["rows"]
-    rule = normalize_rule(rows[0])
+def test_normalize_rule_reads_ports_from_their_model_names():
+    row = load("search_rules.json")["rows"][0]
+    assert normalize_rule(row)["source_port"] == "any"
+    assert normalize_rule(row)["destination_port"] == "any"
+    rule = normalize_rule({**row, "src_port": "", "dst_port": "443"})
     assert rule["source_port"] is None
+    assert rule["destination_port"] == "443"
 
 
 def test_normalize_rule_from_search_row_empty_dscp_is_none():

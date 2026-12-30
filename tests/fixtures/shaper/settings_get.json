@@ -11,7 +11,8 @@
           "Mbit": {"selected": 1, "value": "Mbit/s"},
           "Gbit": {"selected": 0, "value": "Gbit/s"}
         },
-        "queue": "10000",
+        "number": "10000",
+        "queue": "",
         "mask": {
           "none": {"selected": 1, "value": "none"},
           "src-ip": {"selected": 0, "value": "source IP"},
@@ -22,11 +23,7 @@
           "fifo": {"selected": 0, "value": "FIFO"},
           "fq_pie": {"selected": 0, "value": "FQ-PIE"},
           "qfq": {"selected": 0, "value": "QFQ"},
-          "rr": {"selected": 0, "value": "RR"},
-          "drr": {"selected": 0, "value": "DRR"},
-          "wfq": {"selected": 0, "value": "WFQ"},
-          "codel": {"selected": 0, "value": "CoDel"},
-          "pie": {"selected": 0, "value": "PIE"}
+          "rr": {"selected": 0, "value": "RR"}
         },
         "codel_enable": "0",
         "codel_target": "",
@@ -47,7 +44,8 @@
           "Mbit": {"selected": 1, "value": "Mbit/s"},
           "Gbit": {"selected": 0, "value": "Gbit/s"}
         },
-        "queue": "10001",
+        "number": "10001",
+        "queue": "",
         "mask": {
           "none": {"selected": 1, "value": "none"},
           "src-ip": {"selected": 0, "value": "source IP"},
@@ -58,11 +56,7 @@
           "fifo": {"selected": 0, "value": "FIFO"},
           "fq_pie": {"selected": 0, "value": "FQ-PIE"},
           "qfq": {"selected": 0, "value": "QFQ"},
-          "rr": {"selected": 0, "value": "RR"},
-          "drr": {"selected": 0, "value": "DRR"},
-          "wfq": {"selected": 0, "value": "WFQ"},
-          "codel": {"selected": 0, "value": "CoDel"},
-          "pie": {"selected": 0, "value": "PIE"}
+          "rr": {"selected": 0, "value": "RR"}
         },
         "codel_enable": "0",
         "codel_target": "",
@@ -135,9 +129,9 @@
           "out": {"selected": 0, "value": "out"}
         },
         "source": "any",
-        "source_port": "",
+        "src_port": "any",
         "destination": "any",
-        "destination_port": "",
+        "dst_port": "any",
         "dscp": {},
         "target": {
           "84c6c7d8-1234-5678-abcd-000000000003": {"selected": 1, "value": "Download queue"},
@@ -164,9 +158,9 @@
           "out": {"selected": 1, "value": "out"}
         },
         "source": "any",
-        "source_port": "",
+        "src_port": "any",
         "destination": "any",
-        "destination_port": "",
+        "dst_port": "any",
         "dscp": {},
         "target": {
           "84c6c7d8-1234-5678-abcd-000000000003": {"selected": 0, "value": "Download queue"},

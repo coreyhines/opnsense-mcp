@@ -23,7 +23,10 @@ from opnsense_mcp.utils.shaper_types import (
     TOOL_STATUS_WARNING,
     make_tool_response,
 )
-from opnsense_mcp.utils.shaper_write_helpers import bufferbloat_shaped_rate_mbit
+from opnsense_mcp.utils.shaper_write_helpers import (
+    bufferbloat_shaped_rate_mbit,
+    strict_write_flags,
+)
 
 if TYPE_CHECKING:
     from opnsense_mcp.utils.api import OPNsenseClient
@@ -225,6 +228,7 @@ class ApplyShaperPresetTool:
         _require_tool_success(resp, f"add rule {desc}")
         actions.append(f"add rule {desc}")
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         preset = str(params.get("preset") or "bufferbloat_wan")

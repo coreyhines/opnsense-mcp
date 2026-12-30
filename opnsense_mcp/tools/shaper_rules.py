@@ -7,15 +7,28 @@ from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
     SHAPER_LIST_SEARCH_SCHEMA,
+    fetch_shaper_node,
     parse_shaper_search_options,
     search_shaper_rules,
+    shaper_not_found_response,
+)
+from opnsense_mcp.utils.shaper_fields import (
+    RULE_FIELDS,
+    FieldRefusedError,
+    create_properties,
+    parse_create,
+    parse_update,
+    refused_field_response,
+    update_properties,
 )
 from opnsense_mcp.utils.shaper_mutation import (
+    TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
     finish_mutation,
     load_pipe_queue_rule_rows,
     mutation_snapshot_for_tool,
     target_description_map,
+    toggle_shaper_resource,
 )
 from opnsense_mcp.utils.shaper_normalize import normalize_rule
 from opnsense_mcp.utils.shaper_serialize import (
@@ -35,6 +48,7 @@ from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     next_shaper_rule_sequence,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
     warn_lan_interface,
 )
@@ -251,11 +265,7 @@ class GetShaperRuleTool:
 
         try:
             if uuid:
-                resp = await self.client._make_request(
-                    "GET",
-                    f"/trafficshaper/settings/get_rule/{uuid}",
-                )
-                row = resp.get("rule") or {}
+                row = await fetch_shaper_node(self.client, "rule", uuid)
                 if row:
                     rule = normalize_rule({**row, "uuid": row.get("uuid", uuid)})
                 else:
@@ -300,39 +310,13 @@ class GetShaperRuleTool:
         )
 
 
-def _flat_rule_from_params(params: dict[str, Any], *, uuid: str = "") -> FlatShaperRule:
-    flat: FlatShaperRule = {
-        "description": str(params.get("description") or ""),
-        "enabled": bool(params.get("enabled", True)),
-        "interface": str(params.get("interface") or "wan"),
-        "interface2": str(params.get("interface2") or ""),
-        "direction": str(params.get("direction") or "in"),
-        "proto": str(params.get("proto") or "ip"),
-        "source": str(params.get("source") or "any"),
-        "destination": str(params.get("destination") or "any"),
-        "target_uuid": str(params.get("target_uuid") or ""),
-        "sequence": int(params.get("sequence") or 0),
-    }
-    if uuid:
-        flat["uuid"] = uuid
-    return flat
-
-
 class AddShaperRuleTool:
     name = "add_shaper_rule"
     description = "Create a traffic shaper rule"
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "description": {"type": "string"},
-            "interface": {"type": "string"},
-            "direction": {"type": "string"},
-            "proto": {"type": "string"},
-            "target_uuid": {"type": "string"},
-            "sequence": {
-                "type": "integer",
-                "description": "Rule order; auto-assigned when omitted",
-            },
+            **create_properties(RULE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -343,6 +327,7 @@ class AddShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -351,14 +336,11 @@ class AddShaperRuleTool:
                 structured={"error": "No client available"},
                 summary="**Error:** No OPNsense client configured.",
             )
-        flat = _flat_rule_from_params(params)
-        target_uuid = flat.get("target_uuid", "")
-        if not target_uuid:
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": "target_uuid required"},
-                summary="**Error:** `target_uuid` is required.",
-            )
+        try:
+            flat: FlatShaperRule = parse_create(RULE_FIELDS, params)  # type: ignore[assignment]
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
+        target_uuid = flat["target_uuid"]
         hints: list[str] = []
         lan_warn = warn_lan_interface(flat.get("interface", ""))
         if lan_warn:
@@ -419,12 +401,7 @@ class SetShaperRuleTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
-            "description": {"type": "string"},
-            "interface": {"type": "string"},
-            "direction": {"type": "string"},
-            "proto": {"type": "string"},
-            "target_uuid": {"type": "string"},
-            "enabled": {"type": "boolean"},
+            **update_properties(RULE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -435,6 +412,7 @@ class SetShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()
@@ -445,28 +423,24 @@ class SetShaperRuleTool:
                 structured={"error": "client and uuid required"},
                 summary="**Error:** Client and `uuid` required.",
             )
+        try:
+            changes = parse_update(RULE_FIELDS, params)
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         hints: list[str] = []
         try:
-            gui_resp = await self.client._make_request(
-                "GET", f"/trafficshaper/settings/get_rule/{uuid}"
-            )
-            existing_gui = gui_resp.get("rule") or {}
+            existing_gui = await fetch_shaper_node(self.client, "rule", uuid)
+            if not existing_gui:
+                return shaper_not_found_response("rule", uuid)
             existing = normalize_rule({**existing_gui, "uuid": uuid})
-            proposed = dict(existing)
-            for key in (
-                "description",
-                "interface",
-                "direction",
-                "proto",
-                "target_uuid",
-                "enabled",
-            ):
-                if params.get(key) is not None:
-                    proposed[key] = params[key]  # type: ignore[index]
+            proposed = {**existing, **changes}
             lan_warn = warn_lan_interface(str(proposed.get("interface") or ""))
             if lan_warn:
                 hints.append(lan_warn)
-            if detect_idempotent_set(existing, proposed):
+            # ``get_rule`` hides an interface2 that was disabled since, so a clear
+            # can look like no change. It is posted without comparing.
+            clears_interface2 = changes.get("interface2", "") is None
+            if not clears_interface2 and detect_idempotent_set(existing, proposed):
                 return make_tool_response(
                     status=TOOL_STATUS_WARNING,
                     structured={"rule": existing, "idempotent": True},
@@ -490,6 +464,8 @@ class SetShaperRuleTool:
                 description=f"Before set rule {uuid}",
             )
             payload = merge_flat_into_rule_api_post(existing_gui, proposed, tmap)
+            if clears_interface2:
+                payload["rule"]["interface2"] = ""
             result = await self.client._make_request(
                 "POST", f"/trafficshaper/settings/set_rule/{uuid}", json=payload
             )
@@ -522,6 +498,7 @@ class ToggleShaperRuleTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
+            "enabled": TOGGLE_ENABLED_SCHEMA,
             "apply": {
                 "type": "boolean",
                 "default": True,
@@ -533,42 +510,9 @@ class ToggleShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        params = params or {}
-        uuid = str(params.get("uuid") or "").strip()
-        apply = bool(params.get("apply", True))
-        if not self.client or not uuid:
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": "client and uuid required"},
-                summary="**Error:** Client and `uuid` required.",
-            )
-        try:
-            snapshot_id = await capture_pre_mutation_snapshot(
-                self.client, description=f"Before toggle rule {uuid}"
-            )
-            result = await self.client._make_request(
-                "POST", f"/trafficshaper/settings/toggle_rule/{uuid}"
-            )
-            rejected = _failed_write_response(
-                result, action="toggle rule", snapshot_id=snapshot_id
-            )
-            if rejected is not None:
-                return rejected
-        except Exception as exc:
-            logger.exception("Failed to toggle shaper rule")
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": str(exc)},
-                summary=f"**Error:** Failed to toggle rule — {exc}",
-            )
-        return await finish_mutation(
-            self.client,
-            snapshot_id=snapshot_id,
-            apply=apply,
-            summary=f"**Toggled rule** `{uuid}` (enabled={result.get('enabled')}).",
-            structured={"uuid": uuid, "api_result": result},
-        )
+        return await toggle_shaper_resource(self.client, "rule", params or {})
 
 
 class DeleteShaperRuleTool:
@@ -587,6 +531,7 @@ class DeleteShaperRuleTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()

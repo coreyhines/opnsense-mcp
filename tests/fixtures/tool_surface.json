@@ -8,28 +8,106 @@
           "type": "boolean"
         },
         "bandwidth": {
+          "description": "Rate, in bandwidth_metric units (1 or more)",
           "type": "integer"
         },
         "bandwidth_metric": {
           "default": "Mbit",
+          "description": "Unit of bandwidth, per second",
+          "enum": [
+            "bit",
+            "Kbit",
+            "Mbit",
+            "Gbit"
+          ],
           "type": "string"
+        },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
         },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "codel_ecn_enable": {
+          "default": true,
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "default": false,
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
+        "delay_ms": {
+          "description": "Added propagation delay in ms (1-3000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the pipe",
           "type": "string"
         },
         "enabled": {
           "default": true,
+          "description": "Whether the record is active",
           "type": "boolean"
+        },
+        "fqcodel_flows": {
+          "description": "FQ-CoDel number of flow queues (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_limit": {
+          "description": "FQ-CoDel queue limit in packets (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_quantum": {
+          "description": "FQ-CoDel quantum in bytes (1-65535)",
+          "type": "integer"
+        },
+        "mask": {
+          "default": "none",
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
+          "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
+        "pie_enable": {
+          "default": false,
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
+        "queue_size": {
+          "description": "Queue length in slots (2-100)",
+          "type": "integer"
+        },
         "scheduler": {
           "default": "fq_codel",
+          "description": "Blank is Weighted Fair Queueing; rr is Deficit Round Robin",
+          "enum": [
+            "",
+            "fifo",
+            "fq_codel",
+            "fq_pie",
+            "qfq",
+            "rr"
+          ],
           "type": "string"
         }
       },
@@ -48,21 +126,68 @@
           "default": true,
           "type": "boolean"
         },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
+        },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "codel_ecn_enable": {
+          "default": false,
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "default": false,
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the queue",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Whether the record is active",
+          "type": "boolean"
+        },
+        "mask": {
+          "default": "none",
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
           "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
+        "pie_enable": {
+          "default": false,
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
         "pipe_uuid": {
+          "description": "Pipe the queue feeds",
           "type": "string"
         },
         "weight": {
           "default": 100,
+          "description": "Share of the pipe against its other queues (1-100)",
           "type": "integer"
         }
       },
@@ -86,25 +211,100 @@
           "type": "boolean"
         },
         "description": {
+          "default": "",
+          "description": "Name of the rule",
+          "type": "string"
+        },
+        "destination": {
+          "default": "any",
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "destination_not": {
+          "default": false,
+          "description": "Match every destination except the given one",
+          "type": "boolean"
+        },
+        "destination_port": {
+          "default": "any",
+          "description": "Destination port (any, 1-65535, a range such as 1024-65535, or a service name)",
           "type": "string"
         },
         "direction": {
+          "default": "in",
+          "description": "Blank matches both directions",
+          "enum": [
+            "",
+            "in",
+            "out"
+          ],
           "type": "string"
         },
-        "interface": {
+        "dscp": {
+          "description": "Comma-separated DSCP classes to match (be, ef, af11, af12, af13, af21, af22, af23, af31, af32, af33, af41, af42, af43, cs1, cs2, cs3, cs4, cs5, cs6, cs7 or blank)",
           "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Whether the record is active",
+          "type": "boolean"
+        },
+        "interface": {
+          "description": "Interface name, e.g. wan",
+          "type": "string"
+        },
+        "interface2": {
+          "description": "Second interface the packet must pass",
+          "type": "string"
+        },
+        "iplen": {
+          "description": "Largest packet length to match, in bytes (2-65535)",
+          "type": "integer"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
         "proto": {
+          "default": "ip",
+          "description": "Protocol; tcp_ack is ACK packets only, tcp_ack_not all others",
+          "enum": [
+            "ip",
+            "ip4",
+            "ip6",
+            "udp",
+            "tcp",
+            "tcp_ack",
+            "tcp_ack_not",
+            "icmp",
+            "ipv6-icmp",
+            "igmp",
+            "esp",
+            "ah",
+            "gre"
+          ],
           "type": "string"
         },
         "sequence": {
-          "description": "Rule order; auto-assigned when omitted",
+          "description": "Rule order; auto-assigned when omitted on create (1-1000000)",
           "type": "integer"
         },
+        "source": {
+          "default": "any",
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "source_not": {
+          "default": false,
+          "description": "Match every source except the given one",
+          "type": "boolean"
+        },
+        "source_port": {
+          "default": "any",
+          "description": "Source port (any, 1-65535, a range such as 1024-65535, or a service name)",
+          "type": "string"
+        },
         "target_uuid": {
+          "description": "Pipe or queue the rule sends to",
           "type": "string"
         }
       },
@@ -311,6 +511,155 @@
       "type": "object"
     }
   },
+  "cake_retry": {
+    "description": "Let the plugin load dummynet-st again after a kernel panic or repeated unclean shutdowns made it keep the module out: clears the crash markers and reloads the shaper at once. If the module caused the crash, the firewall can crash again. Use it when action='cake_status' reports subtick.retry_available. Needs the confirm token of a first call",
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "description": "Token of the first call",
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
+  "cake_settings": {
+    "description": "Get the general CAKE settings: sub-tick release (subtick), its interval (release_us) and scope (subtick_scope), and keep_tag",
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  "cake_status": {
+    "description": "CAKE runtime state from the os-cake plugin: kernel module loaded and usable or why not, pipes running CAKE, plugin warnings, sub-tick module state and whether statistics are available",
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  "create_cake": {
+    "description": "Set a shaper pipe to use CAKE (applies by default). Refuses a pipe that has a mask, already has a CAKE entry, or is the direct target of an enabled rule. Omitted fields take the plugin's defaults: enabled, diffserv3, triple-isolate, ECN on",
+    "inputSchema": {
+      "properties": {
+        "ack_filter": {
+          "description": "Drop redundant TCP ACKs. Unset is off",
+          "enum": [
+            "ack-filter",
+            "ack-filter-aggressive"
+          ],
+          "type": "string"
+        },
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "description": {
+          "description": "Note stored on the entry",
+          "type": "string"
+        },
+        "diffserv": {
+          "description": "How DSCP sorts packets into priority tins",
+          "enum": [
+            "besteffort",
+            "diffserv3",
+            "diffserv4",
+            "diffserv8",
+            "precedence"
+          ],
+          "type": "string"
+        },
+        "ecn": {
+          "description": "Mark ECN capable packets instead of dropping them",
+          "type": "boolean"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Whether the pipe uses CAKE. Off, it uses its own scheduler",
+          "type": "boolean"
+        },
+        "framing": {
+          "description": "Link framing, overriding the link type",
+          "enum": [
+            "noatm",
+            "atm",
+            "ptm"
+          ],
+          "type": "string"
+        },
+        "ingress": {
+          "description": "Charge drops to the bandwidth, for a download pipe",
+          "type": "boolean"
+        },
+        "isolation": {
+          "description": "How bandwidth is shared between hosts and flows",
+          "enum": [
+            "triple-isolate",
+            "dual-srchost",
+            "dual-dsthost",
+            "flows",
+            "hosts",
+            "srchost",
+            "dsthost",
+            "flowblind"
+          ],
+          "type": "string"
+        },
+        "link": {
+          "description": "Link type preset for the per-packet overhead",
+          "enum": [
+            "ethernet",
+            "docsis",
+            "pppoe-ptm",
+            "bridged-ptm",
+            "pppoe-vcmux",
+            "pppoe-llcsnap",
+            "pppoa-vcmux",
+            "pppoa-llc",
+            "bridged-vcmux",
+            "bridged-llcsnap",
+            "ipoa-vcmux",
+            "ipoa-llcsnap",
+            "conservative"
+          ],
+          "type": "string"
+        },
+        "memlimit": {
+          "description": "Queue memory limit in MB. Unset is automatic",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mpu": {
+          "description": "Minimum packet size in bytes, overriding the link type",
+          "maximum": 256,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overhead": {
+          "description": "Bytes added per packet, overriding the link type",
+          "maximum": 256,
+          "minimum": -64,
+          "type": "integer"
+        },
+        "pipe": {
+          "description": "Uuid of the shaper pipe to schedule with CAKE",
+          "type": "string"
+        },
+        "wash": {
+          "description": "Clear DSCP after classifying",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "pipe"
+      ],
+      "type": "object"
+    }
+  },
   "create_wg_peer": {
     "description": "Create a WireGuard peer. Takes the peer's public key; never generates or returns a private key. Stages by default",
     "inputSchema": {
@@ -350,6 +699,30 @@
         "name",
         "pubkey",
         "instances"
+      ],
+      "type": "object"
+    }
+  },
+  "delete_cake": {
+    "description": "Delete a CAKE entry; its pipe returns to its own scheduler. Needs the confirm token of a first call. Applies by default",
+    "inputSchema": {
+      "properties": {
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "confirm": {
+          "description": "Token of the first call",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "CAKE entry uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid"
       ],
       "type": "object"
     }
@@ -583,6 +956,18 @@
       "type": "object"
     }
   },
+  "flushreload_shaper": {
+    "description": "Flush all ipfw rules and reload the traffic shaper as last applied. Interrupts shaping briefly: traffic is unshaped until the reload ends. Staged changes need action='apply' instead. Requires a confirm token from a prior call",
+    "inputSchema": {
+      "properties": {
+        "confirm": {
+          "type": "string"
+        }
+      },
+      "required": [],
+      "type": "object"
+    }
+  },
   "fw_ping": {
     "description": "Ping a target from the firewall itself, which is the path that matters when checking a gateway or transit",
     "inputSchema": {
@@ -652,6 +1037,21 @@
     "inputSchema": {
       "properties": {},
       "required": [],
+      "type": "object"
+    }
+  },
+  "get_cake": {
+    "description": "Get one stored CAKE entry by its uuid (from action='list_cake')",
+    "inputSchema": {
+      "properties": {
+        "uuid": {
+          "description": "CAKE entry uuid",
+          "type": "string"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
       "type": "object"
     }
   },
@@ -835,6 +1235,14 @@
   },
   "list_bgp_neighbors": {
     "description": "List BGP neighbours and their settings",
+    "inputSchema": {
+      "properties": {},
+      "required": [],
+      "type": "object"
+    }
+  },
+  "list_cake": {
+    "description": "List the stored CAKE entries, one per shaper pipe set to use CAKE. Stored settings only; action='cake_status' says what runs",
     "inputSchema": {
       "properties": {},
       "required": [],
@@ -2144,7 +2552,7 @@
     }
   },
   "restore_shaper_snapshot": {
-    "description": "Restore traffic shaper config from a prior snapshot_id, recreating pipes/queues/rules deleted since. Set remove_orphans=true to also delete pipes/queues/rules not in the snapshot; that returns a deletion plan and a confirm token first.",
+    "description": "Restore traffic shaper config from a prior snapshot_id, recreating pipes/queues/rules/CAKE entries deleted since. Set remove_orphans=true to also delete those not in the snapshot; that returns a deletion plan and a confirm token first. CAKE's subtick and subtick_scope are reported, not restored. A restore that would make the firewall load or unload the sub-tick dummynet module also needs a confirm token",
     "inputSchema": {
       "properties": {
         "apply": {
@@ -2152,7 +2560,7 @@
           "type": "boolean"
         },
         "confirm": {
-          "description": "Token from a prior remove_orphans call; confirms that snapshot and that exact deletion set",
+          "description": "Token from a prior call; confirms that snapshot and that exact deletion set and kernel module change",
           "type": "string"
         },
         "remove_orphans": {
@@ -3092,25 +3500,106 @@
           "type": "boolean"
         },
         "bandwidth": {
+          "description": "Rate, in bandwidth_metric units (1 or more)",
           "type": "integer"
         },
         "bandwidth_metric": {
+          "description": "Unit of bandwidth, per second",
+          "enum": [
+            "bit",
+            "Kbit",
+            "Mbit",
+            "Gbit"
+          ],
           "type": "string"
+        },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
         },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "clear": {
+          "description": "Names of optional fields to reset to their default (blank)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "codel_ecn_enable": {
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
+        "delay_ms": {
+          "description": "Added propagation delay in ms (1-3000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the pipe",
           "type": "string"
         },
         "enabled": {
+          "description": "Whether the record is active",
           "type": "boolean"
+        },
+        "fqcodel_flows": {
+          "description": "FQ-CoDel number of flow queues (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_limit": {
+          "description": "FQ-CoDel queue limit in packets (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_quantum": {
+          "description": "FQ-CoDel quantum in bytes (1-65535)",
+          "type": "integer"
+        },
+        "mask": {
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
+          "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
+        "pie_enable": {
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
+        "queue_size": {
+          "description": "Queue length in slots (2-100)",
+          "type": "integer"
+        },
         "scheduler": {
+          "description": "Blank is Weighted Fair Queueing; rr is Deficit Round Robin",
+          "enum": [
+            "",
+            "fifo",
+            "fq_codel",
+            "fq_pie",
+            "qfq",
+            "rr"
+          ],
           "type": "string"
         },
         "uuid": {
@@ -3131,26 +3620,72 @@
           "default": true,
           "type": "boolean"
         },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
+        },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "clear": {
+          "description": "Names of optional fields to reset to their default (blank)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "codel_ecn_enable": {
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the queue",
           "type": "string"
         },
         "enabled": {
+          "description": "Whether the record is active",
           "type": "boolean"
+        },
+        "mask": {
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
+          "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
+        "pie_enable": {
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
         "pipe_uuid": {
+          "description": "Pipe the queue feeds",
           "type": "string"
         },
         "uuid": {
           "type": "string"
         },
         "weight": {
+          "description": "Share of the pipe against its other queues (1-100)",
           "type": "integer"
         }
       },
@@ -3172,25 +3707,98 @@
           "default": true,
           "type": "boolean"
         },
+        "clear": {
+          "description": "Names of optional fields to reset to their default (blank)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "description": {
+          "description": "Name of the rule",
+          "type": "string"
+        },
+        "destination": {
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "destination_not": {
+          "description": "Match every destination except the given one",
+          "type": "boolean"
+        },
+        "destination_port": {
+          "description": "Destination port (any, 1-65535, a range such as 1024-65535, or a service name)",
           "type": "string"
         },
         "direction": {
+          "description": "Blank matches both directions",
+          "enum": [
+            "",
+            "in",
+            "out"
+          ],
+          "type": "string"
+        },
+        "dscp": {
+          "description": "Comma-separated DSCP classes to match (be, ef, af11, af12, af13, af21, af22, af23, af31, af32, af33, af41, af42, af43, cs1, cs2, cs3, cs4, cs5, cs6, cs7 or blank)",
           "type": "string"
         },
         "enabled": {
+          "description": "Whether the record is active",
           "type": "boolean"
         },
         "interface": {
+          "description": "Interface name, e.g. wan",
           "type": "string"
+        },
+        "interface2": {
+          "description": "Second interface the packet must pass",
+          "type": "string"
+        },
+        "iplen": {
+          "description": "Largest packet length to match, in bytes (2-65535)",
+          "type": "integer"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
         "proto": {
+          "description": "Protocol; tcp_ack is ACK packets only, tcp_ack_not all others",
+          "enum": [
+            "ip",
+            "ip4",
+            "ip6",
+            "udp",
+            "tcp",
+            "tcp_ack",
+            "tcp_ack_not",
+            "icmp",
+            "ipv6-icmp",
+            "igmp",
+            "esp",
+            "ah",
+            "gre"
+          ],
+          "type": "string"
+        },
+        "sequence": {
+          "description": "Rule order; auto-assigned when omitted on create (1-1000000)",
+          "type": "integer"
+        },
+        "source": {
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "source_not": {
+          "description": "Match every source except the given one",
+          "type": "boolean"
+        },
+        "source_port": {
+          "description": "Source port (any, 1-65535, a range such as 1024-65535, or a service name)",
           "type": "string"
         },
         "target_uuid": {
+          "description": "Pipe or queue the rule sends to",
           "type": "string"
         },
         "uuid": {
@@ -3335,7 +3943,7 @@
     }
   },
   "shaper_statistics": {
-    "description": "Get traffic shaper runtime statistics with structured hints; optional baseline_id compares against a prior snapshot",
+    "description": "Get traffic shaper runtime statistics with structured hints; optional baseline_id compares against a prior snapshot. A pipe's running_scheduler is CAKE when the os-cake plugin says so and null when unknown: OPNsense does not report it, and template_scheduler is not it",
     "inputSchema": {
       "properties": {
         "baseline_id": {
@@ -3577,6 +4185,10 @@
           "default": true,
           "type": "boolean"
         },
+        "enabled": {
+          "description": "Target state. Omitted, the current state is flipped.",
+          "type": "boolean"
+        },
         "uuid": {
           "type": "string"
         }
@@ -3595,6 +4207,10 @@
           "default": true,
           "type": "boolean"
         },
+        "enabled": {
+          "description": "Target state. Omitted, the current state is flipped.",
+          "type": "boolean"
+        },
         "uuid": {
           "type": "string"
         }
@@ -3611,6 +4227,10 @@
       "properties": {
         "apply": {
           "default": true,
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Target state. Omitted, the current state is flipped.",
           "type": "boolean"
         },
         "uuid": {
@@ -3655,6 +4275,180 @@
         "kind",
         "enabled"
       ],
+      "type": "object"
+    }
+  },
+  "update_cake": {
+    "description": "Change a CAKE entry by uuid (applies by default). Only the fields passed change. enabled=false returns the pipe to its own scheduler. Use clear_fields to empty an optional field",
+    "inputSchema": {
+      "properties": {
+        "ack_filter": {
+          "description": "Drop redundant TCP ACKs. Unset is off",
+          "enum": [
+            "ack-filter",
+            "ack-filter-aggressive"
+          ],
+          "type": "string"
+        },
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "clear_fields": {
+          "description": "Optional CAKE fields to empty",
+          "items": {
+            "enum": [
+              "link",
+              "overhead",
+              "mpu",
+              "framing",
+              "ack_filter",
+              "memlimit"
+            ],
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "description": {
+          "description": "Note stored on the entry",
+          "type": "string"
+        },
+        "diffserv": {
+          "description": "How DSCP sorts packets into priority tins",
+          "enum": [
+            "besteffort",
+            "diffserv3",
+            "diffserv4",
+            "diffserv8",
+            "precedence"
+          ],
+          "type": "string"
+        },
+        "ecn": {
+          "description": "Mark ECN capable packets instead of dropping them",
+          "type": "boolean"
+        },
+        "enabled": {
+          "description": "Whether the pipe uses CAKE. Off, it uses its own scheduler",
+          "type": "boolean"
+        },
+        "framing": {
+          "description": "Link framing, overriding the link type",
+          "enum": [
+            "noatm",
+            "atm",
+            "ptm"
+          ],
+          "type": "string"
+        },
+        "ingress": {
+          "description": "Charge drops to the bandwidth, for a download pipe",
+          "type": "boolean"
+        },
+        "isolation": {
+          "description": "How bandwidth is shared between hosts and flows",
+          "enum": [
+            "triple-isolate",
+            "dual-srchost",
+            "dual-dsthost",
+            "flows",
+            "hosts",
+            "srchost",
+            "dsthost",
+            "flowblind"
+          ],
+          "type": "string"
+        },
+        "link": {
+          "description": "Link type preset for the per-packet overhead",
+          "enum": [
+            "ethernet",
+            "docsis",
+            "pppoe-ptm",
+            "bridged-ptm",
+            "pppoe-vcmux",
+            "pppoe-llcsnap",
+            "pppoa-vcmux",
+            "pppoa-llc",
+            "bridged-vcmux",
+            "bridged-llcsnap",
+            "ipoa-vcmux",
+            "ipoa-llcsnap",
+            "conservative"
+          ],
+          "type": "string"
+        },
+        "memlimit": {
+          "description": "Queue memory limit in MB. Unset is automatic",
+          "maximum": 256,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "mpu": {
+          "description": "Minimum packet size in bytes, overriding the link type",
+          "maximum": 256,
+          "minimum": 0,
+          "type": "integer"
+        },
+        "overhead": {
+          "description": "Bytes added per packet, overriding the link type",
+          "maximum": 256,
+          "minimum": -64,
+          "type": "integer"
+        },
+        "pipe": {
+          "description": "Uuid of the shaper pipe to schedule with CAKE",
+          "type": "string"
+        },
+        "uuid": {
+          "description": "CAKE entry uuid",
+          "type": "string"
+        },
+        "wash": {
+          "description": "Clear DSCP after classifying",
+          "type": "boolean"
+        }
+      },
+      "required": [
+        "uuid"
+      ],
+      "type": "object"
+    }
+  },
+  "update_cake_settings": {
+    "description": "Change the general CAKE settings (applies by default). Only the fields passed change. subtick=true replaces the whole dummynet kernel module with dummynet-st, a beta fork, for every shaper pipe",
+    "inputSchema": {
+      "properties": {
+        "apply": {
+          "default": true,
+          "description": "Reload the shaper now and check the result (default true)",
+          "type": "boolean"
+        },
+        "keep_tag": {
+          "description": "Let traffic shaped inbound skip ipfw on output",
+          "type": "boolean"
+        },
+        "release_us": {
+          "description": "Longest wait for release in microseconds",
+          "maximum": 10000,
+          "minimum": 10,
+          "type": "integer"
+        },
+        "subtick": {
+          "description": "Release packets between clock ticks, using dummynet-st, a beta fork of the dummynet kernel module",
+          "type": "boolean"
+        },
+        "subtick_scope": {
+          "description": "Load dummynet-st while a CAKE entry is enabled (cake) or while the shaper has any pipe (all)",
+          "enum": [
+            "cake",
+            "all"
+          ],
+          "type": "string"
+        }
+      },
+      "required": [],
       "type": "object"
     }
   }

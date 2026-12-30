@@ -10,13 +10,29 @@ from opnsense_mcp.tools.shaper_settings import (
     fetch_shaper_statistics,
     search_shaper_pipes,
 )
+from opnsense_mcp.utils.shaper_cake import (
+    CAKE_UNREADABLE,
+    cake_schedulers,
+    read_view,
+)
 from opnsense_mcp.utils.shaper_interpret import (
     format_statistics_summary,
     interpret_statistics,
+    label_schedulers,
     store_baseline,
 )
-from opnsense_mcp.utils.shaper_types import TOOL_STATUS_ERROR, make_tool_response
-from opnsense_mcp.utils.shaper_write_helpers import shaper_api_result_ok
+from opnsense_mcp.utils.shaper_types import (
+    TOOL_STATUS_CONFIRMATION_REQUIRED,
+    TOOL_STATUS_ERROR,
+    TOOL_STATUS_SUCCESS,
+    make_tool_response,
+)
+from opnsense_mcp.utils.shaper_write_helpers import (
+    issue_delete_confirm_token,
+    shaper_api_result_ok,
+    strict_write_flags,
+    validate_delete_confirm_token,
+)
 
 if TYPE_CHECKING:
     from opnsense_mcp.utils.api import OPNsenseClient
@@ -33,7 +49,9 @@ class ShaperStatisticsTool:
     name = "shaper_statistics"
     description = (
         "Get traffic shaper runtime statistics with structured hints; "
-        "optional baseline_id compares against a prior snapshot"
+        "optional baseline_id compares against a prior snapshot. A pipe's "
+        "running_scheduler is CAKE when the os-cake plugin says so and null when "
+        "unknown: OPNsense does not report it, and template_scheduler is not it"
     )
     input_schema: dict[str, Any] = {
         "type": "object",
@@ -75,6 +93,7 @@ class ShaperStatisticsTool:
                 baseline_id=compare_baseline_id,
             )
             store_baseline(new_baseline_id, statistics)
+            cake = await read_view(self.client, with_state=False)
         except Exception as exc:
             logger.exception("Failed to get shaper statistics")
             return make_tool_response(
@@ -83,7 +102,16 @@ class ShaperStatisticsTool:
                 summary=f"**Error:** Failed to get statistics — {exc}",
             )
 
+        cake_pipes = cake_schedulers(cake.status) if cake.status else {}
+        hints = list(interpretation.hints)
+        if cake.availability == CAKE_UNREADABLE:
+            hints.append(f"CAKE could not be checked: {cake.reason}")
         summary = format_statistics_summary(statistics, interpretation)
+        summary += (
+            f"\n\nPipes running CAKE: {', '.join(cake_pipes)}. "
+            if cake_pipes
+            else "\n\n"
+        ) + "The statistics do not say which other scheduler a pipe runs."
         if compare_baseline_id and interpretation.baseline_delta is not None:
             summary += (
                 f"\n\nCompared against baseline `{compare_baseline_id}` "
@@ -92,7 +120,8 @@ class ShaperStatisticsTool:
         summary += f"\n\nStored snapshot as baseline `{new_baseline_id}`."
 
         structured: dict[str, Any] = {
-            "statistics": statistics,
+            "statistics": label_schedulers(statistics, cake_pipes),
+            "cake_check": cake.availability,
             "verdict": interpretation.verdict,
             "rule_stats": interpretation.rule_stats,
             "baseline_delta": interpretation.baseline_delta,
@@ -103,7 +132,7 @@ class ShaperStatisticsTool:
             status=interpretation.verdict,
             structured=structured,
             summary=summary,
-            hints=interpretation.hints,
+            hints=hints,
             baseline_id=new_baseline_id,
         )
 
@@ -124,7 +153,6 @@ class ApplyShaperTool:
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         from opnsense_mcp.utils.shaper_mutation import reconfigure_shaper
-        from opnsense_mcp.utils.shaper_types import TOOL_STATUS_SUCCESS
 
         _ = params
         if not self.client:
@@ -158,4 +186,79 @@ class ApplyShaperTool:
             status=TOOL_STATUS_SUCCESS,
             structured={"reconfigure_result": result, "applied": True},
             summary="**Traffic shaper reconfigure** completed.",
+        )
+
+
+class FlushReloadShaperTool:
+    """Flush every ipfw rule, then reload the shaper and ipfw."""
+
+    name = "flushreload_shaper"
+    description = (
+        "Flush all ipfw rules and reload the traffic shaper as last applied. "
+        "Interrupts shaping briefly: traffic is unshaped until the reload "
+        "ends. Staged changes need action='apply' instead. Requires a confirm "
+        "token from a prior call"
+    )
+    input_schema: dict[str, Any] = {
+        "type": "object",
+        "properties": {"confirm": {"type": "string"}},
+        "required": [],
+    }
+
+    def __init__(self, client: ClientT) -> None:
+        """Initialize with an OPNsense API client."""
+        self.client = client
+
+    @strict_write_flags
+    async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Issue a token, or flush and reload when given a valid one.
+
+        The controller runs three commands and answers with the output of the
+        last only, so success says nothing about the first two. Unlike
+        reconfigure it does not regenerate the config from the settings.
+        """
+        # Imported here, as in ApplyShaperTool: shaper_mutation imports the tools.
+        from opnsense_mcp.utils.shaper_mutation import reconfigure_shaper
+
+        params = params or {}
+        if not self.client:
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={"error": "No client", "applied": False},
+                summary="**Error:** No client.",
+            )
+        confirm = str(params.get("confirm") or "")
+        if not validate_delete_confirm_token("flushreload", "", confirm):
+            token = issue_delete_confirm_token("flushreload", "")["token"]
+            return make_tool_response(
+                status=TOOL_STATUS_CONFIRMATION_REQUIRED,
+                structured={"confirm_token": token, "applied": False},
+                summary=(
+                    "**Confirmation required.** This flushes every ipfw rule and "
+                    "reloads the shaper, which interrupts shaping briefly. Call "
+                    f"again with `confirm` = `{token}`."
+                ),
+            )
+        try:
+            result = await reconfigure_shaper(
+                self.client, "/trafficshaper/service/flushreload"
+            )
+        except Exception as exc:
+            logger.exception("Failed to flush and reload the shaper")
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={"error": str(exc), "applied": False},
+                summary=(
+                    f"**Error:** Flush and reload did not report success: {exc}. "
+                    "The flush may have run, so check shaper(action='statistics')."
+                ),
+            )
+        return make_tool_response(
+            status=TOOL_STATUS_SUCCESS,
+            structured={"flushreload_result": result, "applied": True},
+            summary="**Traffic shaper flush and reload** completed.",
+            hints=[
+                "OPNsense reports only the last of the three steps (ipfw "
+                "reload). shaper(action='statistics') shows what is loaded."
+            ],
         )

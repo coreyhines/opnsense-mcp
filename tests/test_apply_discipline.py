@@ -44,7 +44,7 @@ _APPLY_MODULE = PACKAGE / "utils" / "apply.py"
 ALLOWED_RAW_APPLIES: dict[tuple[str, str], str] = {}
 
 # Endpoint path suffixes that always mean "apply the staged config".
-_APPLY_ENDPOINT_SUFFIXES = ("/reconfigure", "/apply", "/restart")
+_APPLY_ENDPOINT_SUFFIXES = ("/reconfigure", "/apply", "/restart", "/flushreload")
 
 
 def _func_name(func: ast.AST) -> str:

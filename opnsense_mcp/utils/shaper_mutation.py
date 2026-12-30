@@ -13,15 +13,20 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_rules,
 )
 from opnsense_mcp.utils.apply import ApplyError, run_apply
+from opnsense_mcp.utils.shaper_cake import (
+    CAKE_READ,
+    READ_ERRORS,
+    read_settings,
+    unavailable,
+    verify_runtime,
+)
+from opnsense_mcp.utils.shaper_cake_restore import CakePlan, restore_cake
 from opnsense_mcp.utils.shaper_normalize import (
     normalize_pipe,
     normalize_queue,
     normalize_rule,
 )
 from opnsense_mcp.utils.shaper_serialize import (
-    merge_flat_into_pipe_api_post,
-    merge_flat_into_queue_api_post,
-    merge_flat_into_rule_api_post,
     serialize_pipe_api_post,
     serialize_queue_api_post,
     serialize_rule_api_post,
@@ -30,7 +35,12 @@ from opnsense_mcp.utils.shaper_snapshot_store import (
     build_restore_plan,
     capture_snapshot,
 )
-from opnsense_mcp.utils.shaper_types import TOOL_STATUS_SUCCESS, TOOL_STATUS_WARNING
+from opnsense_mcp.utils.shaper_types import (
+    TOOL_STATUS_ERROR,
+    TOOL_STATUS_SUCCESS,
+    TOOL_STATUS_WARNING,
+    make_tool_response,
+)
 from opnsense_mcp.utils.shaper_write_helpers import (
     build_mutation_response,
     pending_apply_fields,
@@ -45,6 +55,11 @@ logger = logging.getLogger(__name__)
 
 ClientT = "OPNsenseClient | MockOPNsenseClient"
 
+TOGGLE_ENABLED_SCHEMA: dict[str, Any] = {
+    "type": "boolean",
+    "description": "Target state. Omitted, the current state is flipped.",
+}
+
 
 async def _search_rows(client: ClientT, path: str) -> list[dict[str, Any]]:
     """POST a shaper search_* endpoint and return all flat rows."""
@@ -53,12 +68,31 @@ async def _search_rows(client: ClientT, path: str) -> list[dict[str, Any]]:
     return await fetch_shaper_search_rows(client, path, fetch_all=True)
 
 
+async def _capture_cake(client: ClientT) -> dict[str, Any]:
+    """The CAKE part of a snapshot, or why it has none.
+
+    A failed read must not stop a write to the shaper itself, and must not
+    look like a firewall without CAKE entries either.
+    """
+    try:
+        general, entries = await read_settings(client)
+    except READ_ERRORS as exc:
+        availability, reason = unavailable(exc)
+        return {"availability": availability, "reason": reason}
+    return {
+        "availability": CAKE_READ,
+        "reason": "",
+        "general": general,
+        "entries": entries,
+    }
+
+
 async def capture_pre_mutation_snapshot(
     client: ClientT,
     *,
     description: str = "",
 ) -> str:
-    """Capture settings/get + search rows before a mutation."""
+    """Capture the shaper and CAKE settings before a mutation."""
     settings_raw = await fetch_shaper_settings_raw(client)
     pipes = await _search_rows(client, "/trafficshaper/settings/search_pipes")
     queues = await _search_rows(client, "/trafficshaper/settings/search_queues")
@@ -69,6 +103,7 @@ async def capture_pre_mutation_snapshot(
         search_queues=queues,
         search_rules=rules,
         description=description,
+        cake=await _capture_cake(client),
     )
 
 
@@ -192,10 +227,13 @@ async def apply_snapshot_restore(
     *,
     orphans: dict[str, list[str]] | None = None,
     results: list[dict[str, Any]] | None = None,
+    cake: CakePlan | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Replay *snapshot* and return ``(results, resource_updates)``.
 
-    A snapshot row still present live is replayed through ``set_*``. A row
+    A snapshot row still present live is replayed through ``set_*``, with every
+    field the flat view holds and without comparing first: ``get_*`` can hide a
+    stored value, which would make a needed write look unnecessary. A row
     absent live (deleted since the snapshot) is recreated through ``add_*``,
     in dependency order pipes, queues, rules. OPNsense assigns the recreated
     object a new uuid, so queue ``pipe`` and rule ``target`` references to
@@ -203,6 +241,13 @@ async def apply_snapshot_restore(
 
     Restore used to call ``set_*`` only, which cannot bring back a deleted
     object, so the snapshot a delete returned could not undo that delete.
+
+    Pipes, queues and rules are the whole model, so nothing is left for
+    ``settings/set``. That endpoint also refuses a ``settings/get`` tree: its
+    option fields are maps, and ``setNodes`` wants a single value.
+
+    *cake* is what to do with the CAKE entries. They go after the pipes they
+    name and before the orphans, since a pipe with an entry cannot be deleted.
 
     *orphans* is a confirmed deletion set; it is deleted after the replay.
     *results* collects steps as they complete, so a caller still holds the
@@ -232,10 +277,7 @@ async def apply_snapshot_restore(
             continue
         flat = normalize_pipe({**row, "uuid": uid})
         if uid in live_ids["pipe"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_pipe/{uid}"
-            )
-            payload = merge_flat_into_pipe_api_post(gui_resp.get("pipe") or {}, flat)
+            payload = serialize_pipe_api_post(flat)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_pipe/{uid}",
@@ -270,12 +312,7 @@ async def apply_snapshot_restore(
         pipe_ref = flat.get("pipe_uuid", "")
         flat["pipe_uuid"] = uuid_map.get(pipe_ref, pipe_ref)
         if uid in live_ids["queue"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_queue/{uid}"
-            )
-            payload = merge_flat_into_queue_api_post(
-                gui_resp.get("queue") or {}, flat, pmap
-            )
+            payload = serialize_queue_api_post(flat, pmap)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_queue/{uid}",
@@ -309,12 +346,7 @@ async def apply_snapshot_restore(
         target_ref = flat.get("target_uuid", "")
         flat["target_uuid"] = uuid_map.get(target_ref, target_ref)
         if uid in live_ids["rule"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_rule/{uid}"
-            )
-            payload = merge_flat_into_rule_api_post(
-                gui_resp.get("rule") or {}, flat, tmap
-            )
+            payload = serialize_rule_api_post(flat, tmap)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_rule/{uid}",
@@ -338,15 +370,8 @@ async def apply_snapshot_restore(
             )
         resource_updates += 1
 
-    settings_raw = plan.get("settings")
-    if isinstance(settings_raw, dict) and settings_raw:
-        settings_resp = await client._make_request(
-            "POST",
-            "/trafficshaper/settings/set",
-            json=settings_raw,
-        )
-        _require_api_ok("set_settings", "global", settings_resp)
-        results.append({"action": "set_settings", "result": settings_resp})
+    if cake is not None:
+        resource_updates += await restore_cake(client, cake, uuid_map, results)
 
     if orphans:
         await remove_orphan_shaper_resources(client, orphans, results)
@@ -354,8 +379,10 @@ async def apply_snapshot_restore(
     return results, resource_updates
 
 
-async def reconfigure_shaper(client: ClientT) -> dict[str, Any]:
-    """POST service/reconfigure, raising :class:`ApplyError` unless it applied.
+async def reconfigure_shaper(
+    client: ClientT, endpoint: str = "/trafficshaper/service/reconfigure"
+) -> dict[str, Any]:
+    """POST a shaper service endpoint, raising :class:`ApplyError` unless it applied.
 
     The raw POST returned whatever document arrived at HTTP 200 and left it
     to the callers to read, and a configd refusal has exactly that shape, so
@@ -367,12 +394,11 @@ async def reconfigure_shaper(client: ClientT) -> dict[str, Any]:
     """
     if not client:
         raise RuntimeError("No client available")
-    result = await run_apply(client, "/trafficshaper/service/reconfigure")
+    result = await run_apply(client, endpoint)
     ok, detail = shaper_api_result_ok(result)
     if not ok:
         raise ApplyError(
-            "/trafficshaper/service/reconfigure answered "
-            f"{detail or result!r} rather than success"
+            f"{endpoint} answered {detail or result!r} rather than success"
         )
     return result
 
@@ -478,12 +504,16 @@ async def finish_mutation(
     hints: list[str] | None = None,
     status: str = "success",
     verify_kernel: bool = False,
+    verify_cake: CakePlan | None = None,
 ) -> dict[str, Any]:
     """Apply reconfigure when requested and return standard tool envelope.
 
     With ``verify_kernel``, an applied change is checked against the running
     shaper before it is reported as done. A delete used to report
     ``applied: true`` while the kernel still held the pipe.
+
+    With ``verify_cake``, the same goes for CAKE: its plugin leaves a pipe on
+    its own scheduler without failing the reload.
 
     A reconfigure that does not apply is reported, not raised: the change
     stays staged, ``applied`` is false and ``apply_error`` carries the
@@ -520,12 +550,92 @@ async def finish_mutation(
             merged["applied"] = False
             final_status = TOOL_STATUS_WARNING
 
+    if verify_cake is not None and reconfigure_result is not None:
+        fields, cake_hints = await verify_runtime(
+            client,
+            released=verify_cake.released,
+            check_subtick=verify_cake.changes_general or bool(verify_cake.module),
+        )
+        all_hints.extend(cake_hints)
+        live = fields.pop("applied")
+        merged["cake_verification"] = fields
+        if not live:
+            merged["config_applied"] = True
+            merged["applied"] = False
+            final_status = TOOL_STATUS_WARNING
+            all_hints.append(f"CAKE is not confirmed live: {fields['reason']}")
+
     return build_mutation_response(
         merged,
         summary,
         snapshot_id=snapshot_id,
         hints=all_hints or None,
         status=final_status,
+    )
+
+
+async def toggle_shaper_resource(
+    client: ClientT, resource: str, params: dict[str, Any]
+) -> dict[str, Any]:
+    """Enable, disable or flip one pipe, queue or rule.
+
+    *params* has passed :func:`strict_write_flags`, so ``enabled`` is a bool,
+    or absent to flip.
+
+    The resulting state comes from the answer, ``{"result": "Enabled" |
+    "Disabled", "changed": bool}``. Any other answer, or a state that is not
+    the requested one, is an error and nothing is applied.
+    """
+    uuid = str(params.get("uuid") or "").strip()
+    if not client or not uuid:
+        return make_tool_response(
+            status=TOOL_STATUS_ERROR,
+            structured={"error": "client and uuid required"},
+            summary="**Error:** Client and `uuid` required.",
+        )
+    wanted: bool | None = params.get("enabled")
+    endpoint = f"/trafficshaper/settings/toggle_{resource}/{uuid}"
+    if wanted is not None:
+        endpoint = f"{endpoint}/{int(wanted)}"
+    try:
+        snapshot_id = await capture_pre_mutation_snapshot(
+            client, description=f"Before toggle {resource} {uuid}"
+        )
+        result = await client._make_request("POST", endpoint)
+    except Exception as exc:
+        logger.exception("Failed to toggle shaper %s", resource)
+        return make_tool_response(
+            status=TOOL_STATUS_ERROR,
+            structured={"error": str(exc)},
+            summary=f"**Error:** Failed to toggle {resource} — {exc}",
+        )
+    ok, detail = shaper_api_result_ok(result)
+    answer = result if isinstance(result, dict) else {}
+    enabled = {"Enabled": True, "Disabled": False}.get(str(answer.get("result")))
+    if not ok or enabled is None or wanted not in (None, enabled):
+        msg = detail or f"unexpected answer {result!r}"
+        return make_tool_response(
+            status=TOOL_STATUS_ERROR,
+            structured={"error": msg, "api_result": result, "applied": False},
+            summary=f"**Error:** Failed to toggle {resource} — {msg}",
+            snapshot_id=snapshot_id,
+        )
+    changed = bool(answer.get("changed"))
+    state = "enabled" if enabled else "disabled"
+    return await finish_mutation(
+        client,
+        snapshot_id=snapshot_id,
+        apply=bool(params.get("apply", True)),
+        summary=(
+            f"**{resource.capitalize()}** `{uuid}` is "
+            f"{state if changed else f'already {state}'}."
+        ),
+        structured={
+            "uuid": uuid,
+            "enabled": enabled,
+            "changed": changed,
+            "api_result": result,
+        },
     )
 
 

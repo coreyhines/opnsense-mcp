@@ -18,6 +18,7 @@ from opnsense_mcp.utils.shaper_audit_rules import (
     format_audit_summary,
     run_audit,
 )
+from opnsense_mcp.utils.shaper_cake import read_view
 from opnsense_mcp.utils.shaper_types import (
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
@@ -93,11 +94,13 @@ class AuditShaperConfigTool:
             queues = await search_shaper_queues(self.client)
             rules = await search_shaper_rules(self.client)
             statistics = await fetch_shaper_statistics(self.client)
+            cake = await read_view(self.client)
             audit = run_audit(
                 pipes=pipes,
                 queues=queues,
                 rules=rules,
                 statistics=statistics,
+                cake=cake,
                 wan_line_rate_mbit=wan_line_rate,
                 isp_download_mbit=isp_download,
                 isp_upload_mbit=isp_upload,
@@ -127,6 +130,7 @@ class AuditShaperConfigTool:
             "audit_status": audit.status,
             "findings": findings,
             "finding_count": len(findings),
+            "cake_check": cake.availability,
         }
         hints = [f.message for f in audit.findings]
 
@@ -180,12 +184,12 @@ class ExplainShaperConfigTool:
             audit = None
             hints: list[str] = []
             if include_audit:
-                statistics = await fetch_shaper_statistics(self.client)
                 audit = run_audit(
                     pipes=pipes,
                     queues=queues,
                     rules=rules,
-                    statistics=statistics,
+                    statistics=await fetch_shaper_statistics(self.client),
+                    cake=await read_view(self.client),
                 )
                 hints = [f.message for f in audit.findings]
 

@@ -6,9 +6,9 @@ fields are objects ``{option: {"selected": 0|1, "value": "label"}}`` and
 booleans/ints are strings (``"1"``/``"0"``, ``""`` for empty optionals).
 
 When a *template* (a fetched ``get_*`` subtree or a ``settings/get`` entry) is
-provided, keys absent from the flat model are preserved and enum option sets
-(with their human-readable ``value`` labels) are reused — only the ``selected``
-flag is flipped to match the flat record.
+provided, only the fields the flat record changes are in the result. A changed
+enum field reuses the template's option set (with its human-readable ``value``
+labels) with the ``selected`` flag flipped.
 
 No I/O; no OPNsense API calls.
 """
@@ -17,7 +17,16 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any
 
+from opnsense_mcp.utils.shaper_normalize import (
+    normalize_pipe,
+    normalize_queue,
+    normalize_rule,
+    selected_values,
+)
+
 if TYPE_CHECKING:
+    from collections.abc import Mapping
+
     from opnsense_mcp.utils.shaper_types import (
         FlatShaperPipe,
         FlatShaperQueue,
@@ -47,10 +56,6 @@ SCHEDULER_OPTIONS: dict[str, str] = {
     "fq_pie": "FQ-PIE",
     "qfq": "QFQ",
     "rr": "RR",
-    "drr": "DRR",
-    "wfq": "WFQ",
-    "codel": "CoDel",
-    "pie": "PIE",
 }
 
 DIRECTION_OPTIONS: dict[str, str] = {
@@ -67,6 +72,65 @@ PROTO_OPTIONS: dict[str, str] = {
 
 
 # ---------------------------------------------------------------------------
+# Flat field name -> OPNsense model field name
+# ---------------------------------------------------------------------------
+
+PIPE_WIRE_NAMES: dict[str, str] = {
+    "enabled": "enabled",
+    "description": "description",
+    "bandwidth": "bandwidth",
+    "bandwidth_metric": "bandwidthMetric",
+    "number": "number",
+    "queue_size": "queue",
+    "mask": "mask",
+    "buckets": "buckets",
+    "scheduler": "scheduler",
+    "codel_enable": "codel_enable",
+    "codel_target_ms": "codel_target",
+    "codel_interval_ms": "codel_interval",
+    "codel_ecn_enable": "codel_ecn_enable",
+    "fqcodel_quantum": "fqcodel_quantum",
+    "fqcodel_limit": "fqcodel_limit",
+    "fqcodel_flows": "fqcodel_flows",
+    "pie_enable": "pie_enable",
+    "delay_ms": "delay",
+}
+
+QUEUE_WIRE_NAMES: dict[str, str] = {
+    "enabled": "enabled",
+    "description": "description",
+    "weight": "weight",
+    "pipe_uuid": "pipe",
+    "mask": "mask",
+    "buckets": "buckets",
+    "codel_enable": "codel_enable",
+    "codel_target_ms": "codel_target",
+    "codel_interval_ms": "codel_interval",
+    "codel_ecn_enable": "codel_ecn_enable",
+    "pie_enable": "pie_enable",
+}
+
+RULE_WIRE_NAMES: dict[str, str] = {
+    "enabled": "enabled",
+    "description": "description",
+    "sequence": "sequence",
+    "interface": "interface",
+    "interface2": "interface2",
+    "proto": "proto",
+    "iplen": "iplen",
+    "direction": "direction",
+    "source": "source",
+    "source_not": "source_not",
+    "source_port": "src_port",
+    "destination": "destination",
+    "destination_not": "destination_not",
+    "destination_port": "dst_port",
+    "dscp": "dscp",
+    "target_uuid": "target",
+}
+
+
+# ---------------------------------------------------------------------------
 # Scalar helpers
 # ---------------------------------------------------------------------------
 
@@ -74,6 +138,11 @@ PROTO_OPTIONS: dict[str, str] = {
 def _bool_str(val: Any) -> str:
     """Encode a boolish value as OPNsense ``"1"``/``"0"``."""
     return "1" if val else "0"
+
+
+def same_flat_value(a: Any, b: Any) -> bool:
+    """True when two flat values are the same on the wire (``None`` is blank)."""
+    return str("" if a is None else a) == str("" if b is None else b)
 
 
 def _int_or_empty(val: int | None) -> str:
@@ -148,6 +217,26 @@ def _optional_enum_field(
     return ""
 
 
+def _changed_only(
+    payload: dict[str, Any],
+    flat: Mapping[str, Any],
+    stored: Mapping[str, Any],
+    wire_names: dict[str, str],
+) -> dict[str, Any]:
+    """Keep the *payload* fields whose value in *flat* differs from *stored*.
+
+    ``set_*`` writes only the keys it is sent, so leaving a field out is the
+    one safe way to keep it. Posting it back as fetched is not: ``get_*`` lists
+    only the options that are valid now, and a stored interface that has since
+    been disabled comes back with nothing selected.
+    """
+    return {
+        wire_name: payload[wire_name]
+        for name, wire_name in wire_names.items()
+        if name in flat and not same_flat_value(flat[name], stored.get(name))
+    }
+
+
 # ---------------------------------------------------------------------------
 # Pipe
 # ---------------------------------------------------------------------------
@@ -160,10 +249,10 @@ def serialize_pipe(
 
     Bandwidth/weight/enabled and optional ints are encoded as strings; enum
     fields (bandwidth metric, mask, scheduler) become GUI enum dicts. When
-    *template* is given, unmapped keys are preserved.
+    *template* is given, only fields that differ from it are returned.
     """
     template = template or {}
-    payload: dict[str, Any] = dict(template)
+    payload: dict[str, Any] = {}
 
     payload["uuid"] = flat.get("uuid", "")
     payload["enabled"] = _bool_str(flat.get("enabled", False))
@@ -174,7 +263,10 @@ def serialize_pipe(
         flat.get("bandwidth_metric", ""),
         template.get("bandwidthMetric"),
     )
-    payload["queue"] = flat.get("number", "")
+    # Required by the model and assigned on add, so a blank is never posted.
+    if flat.get("number"):
+        payload["number"] = str(flat["number"])
+    payload["queue"] = _int_or_empty(flat.get("queue_size"))
     payload["mask"] = _enum_field(
         MASK_OPTIONS, flat.get("mask", ""), template.get("mask")
     )
@@ -188,8 +280,12 @@ def serialize_pipe(
     payload["fqcodel_quantum"] = _int_or_empty(flat.get("fqcodel_quantum"))
     payload["fqcodel_limit"] = _int_or_empty(flat.get("fqcodel_limit"))
     payload["fqcodel_flows"] = _int_or_empty(flat.get("fqcodel_flows"))
+    payload["buckets"] = _int_or_empty(flat.get("buckets"))
+    payload["delay"] = _int_or_empty(flat.get("delay_ms"))
     payload["pie_enable"] = _bool_str(flat.get("pie_enable", False))
-    return payload
+    if not template:
+        return payload
+    return _changed_only(payload, flat, normalize_pipe(template), PIPE_WIRE_NAMES)
 
 
 def merge_flat_into_pipe(
@@ -216,12 +312,13 @@ def serialize_queue(
     supplies them.
     """
     template = template or {}
-    payload: dict[str, Any] = dict(template)
+    payload: dict[str, Any] = {}
 
     payload["uuid"] = flat.get("uuid", "")
     payload["enabled"] = _bool_str(flat.get("enabled", False))
     payload["description"] = flat.get("description", "")
     payload["weight"] = str(flat.get("weight", "") or "")
+    payload["buckets"] = _int_or_empty(flat.get("buckets"))
     payload["pipe"] = _enum_field(
         pipe_descriptions, flat.get("pipe_uuid", ""), template.get("pipe")
     )
@@ -233,7 +330,9 @@ def serialize_queue(
     payload["codel_interval"] = _int_or_empty(flat.get("codel_interval_ms"))
     payload["codel_ecn_enable"] = _bool_str(flat.get("codel_ecn_enable", False))
     payload["pie_enable"] = _bool_str(flat.get("pie_enable", False))
-    return payload
+    if not template:
+        return payload
+    return _changed_only(payload, flat, normalize_queue(template), QUEUE_WIRE_NAMES)
 
 
 def merge_flat_into_queue(
@@ -259,11 +358,12 @@ def serialize_rule(
 
     The ``target`` field is an enum keyed by queue/pipe UUID;
     *target_descriptions* maps target UUID -> description for option labels.
-    Interface and DSCP, which carry no canonical option set here, fall back to
-    the template or a single-option enum.
+    Interface, which carries no canonical option set here, falls back to the
+    template or a single-option enum. Source, destination and DSCP can hold
+    several values and are posted comma-joined.
     """
     template = template or {}
-    payload: dict[str, Any] = dict(template)
+    payload: dict[str, Any] = {}
 
     payload["uuid"] = flat.get("uuid", "")
     payload["enabled"] = _bool_str(flat.get("enabled", False))
@@ -281,15 +381,21 @@ def serialize_rule(
     payload["direction"] = _enum_field(
         DIRECTION_OPTIONS, flat.get("direction", ""), template.get("direction")
     )
+    payload["iplen"] = _int_or_empty(flat.get("iplen"))
     payload["source"] = flat.get("source", "any")
-    payload["source_port"] = flat.get("source_port") or ""
+    payload["source_not"] = _bool_str(flat.get("source_not", False))
+    # Both ports are required by the model, so "no port" is "any", not a blank.
+    payload["src_port"] = flat.get("source_port") or "any"
     payload["destination"] = flat.get("destination", "any")
-    payload["destination_port"] = flat.get("destination_port") or ""
-    payload["dscp"] = _optional_enum_field(flat.get("dscp"), {}, template.get("dscp"))
+    payload["destination_not"] = _bool_str(flat.get("destination_not", False))
+    payload["dst_port"] = flat.get("destination_port") or "any"
+    payload["dscp"] = flat.get("dscp") or ""
     payload["target"] = _enum_field(
         target_descriptions, flat.get("target_uuid", ""), template.get("target")
     )
-    return payload
+    if not template:
+        return payload
+    return _changed_only(payload, flat, normalize_rule(template), RULE_WIRE_NAMES)
 
 
 def merge_flat_into_rule(
@@ -310,19 +416,6 @@ def merge_flat_into_rule(
 # ---------------------------------------------------------------------------
 
 
-def _selected_enum_key(field: Any) -> str:
-    """Return the selected option key from a GUI enum dict, or passthrough str."""
-    if not isinstance(field, dict):
-        return str(field or "")
-    for key, meta in field.items():
-        if isinstance(meta, dict) and meta.get("selected"):
-            return str(key)
-    selected = field.get("selected")
-    if selected is not None:
-        return str(selected)
-    return ""
-
-
 def flatten_gui_post_body(gui_body: dict[str, Any]) -> dict[str, Any]:
     """Convert a GUI-shaped inner body to REST API scalar strings."""
     flattened: dict[str, Any] = {}
@@ -332,7 +425,7 @@ def flatten_gui_post_body(gui_body: dict[str, Any]) -> dict[str, Any]:
             and value
             and all(isinstance(v, dict) and "selected" in v for v in value.values())
         ):
-            flattened[key] = _selected_enum_key(value)
+            flattened[key] = selected_values(value)
         else:
             flattened[key] = value
     return flattened

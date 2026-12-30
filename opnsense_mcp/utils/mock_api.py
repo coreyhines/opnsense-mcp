@@ -10,6 +10,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from opnsense_mcp.utils.api import RequestError
+
 logger = logging.getLogger(__name__)
 
 
@@ -140,14 +142,20 @@ class MockOPNsenseClient:
         """Slice search rows using OPNsense ``current`` / ``rowCount`` pagination."""
         total = len(all_rows)
         if not payload:
-            return {"rows": all_rows, "rowCount": total}
+            return {"rows": all_rows, "rowCount": total, "total": total, "current": 1}
         row_count = int(payload.get("rowCount", 50))
         current = int(payload.get("current", 1))
         if row_count == -1:
-            return {"rows": all_rows, "rowCount": total}
+            return {"rows": all_rows, "rowCount": total, "total": total, "current": 1}
         start = max(0, (current - 1) * row_count)
         end = start + row_count
-        return {"rows": all_rows[start:end], "rowCount": total}
+        page = all_rows[start:end]
+        return {
+            "rows": page,
+            "rowCount": len(page),
+            "total": total,
+            "current": current,
+        }
 
     def _traffic_shaper_mock(
         self,
@@ -209,6 +217,8 @@ class MockOPNsenseClient:
         # POST /trafficshaper/service/reconfigure
         if "/trafficshaper/service/reconfigure" in endpoint:
             return {"status": "ok"}
+        if "/trafficshaper/service/flushreload" in endpoint:
+            return {"status": "OK"}
 
         # Route to per-resource handlers
         if "/trafficshaper/settings/" in endpoint:
@@ -236,6 +246,22 @@ class MockOPNsenseClient:
             return self._handle_set_global_settings(endpoint)
 
         return None
+
+    @staticmethod
+    def _toggle_shaper_row(rows: list[dict[str, Any]], endpoint: str) -> dict[str, Any]:
+        """Answer ``toggle_<kind>/<uuid>[/<0|1>]`` as OPNsense's toggleBase does."""
+        uuid_val, _, wanted = (
+            endpoint.split("/toggle_", 1)[1].partition("/")[2].partition("/")
+        )
+        row = next((r for r in rows if r.get("uuid") == uuid_val), None)
+        if row is None:
+            return {"result": "failed"}
+        before = str(row.get("enabled", "1"))
+        row["enabled"] = wanted or ("0" if before == "1" else "1")
+        return {
+            "result": "Enabled" if row["enabled"] == "1" else "Disabled",
+            "changed": row["enabled"] != before,
+        }
 
     def _handle_pipe_action(
         self,
@@ -302,12 +328,7 @@ class MockOPNsenseClient:
             return {"status": "ok"}
 
         if action == "toggle_pipe":
-            uuid_val = endpoint.rsplit("/", 1)[-1]
-            row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
-            if row_ref:
-                current = row_ref.get("enabled", "1")
-                row_ref["enabled"] = "0" if current == "1" else "1"
-            return {"status": "ok", "enabled": row_ref["enabled"] if row_ref else "1"}
+            return self._toggle_shaper_row(rows, endpoint)
 
         return {"status": "ok"}
 
@@ -376,12 +397,7 @@ class MockOPNsenseClient:
             return {"status": "ok"}
 
         if action == "toggle_queue":
-            uuid_val = endpoint.rsplit("/", 1)[-1]
-            row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
-            if row_ref:
-                current = row_ref.get("enabled", "1")
-                row_ref["enabled"] = "0" if current == "1" else "1"
-            return {"status": "ok", "enabled": row_ref["enabled"] if row_ref else "1"}
+            return self._toggle_shaper_row(rows, endpoint)
 
         return {"status": "ok"}
 
@@ -457,12 +473,7 @@ class MockOPNsenseClient:
             return {"status": "ok"}
 
         if action == "toggle_rule":
-            uuid_val = endpoint.rsplit("/", 1)[-1]
-            row_ref = next((r for r in rows if r.get("uuid") == uuid_val), None)
-            if row_ref:
-                current = row_ref.get("enabled", "1")
-                row_ref["enabled"] = "0" if current == "1" else "1"
-            return {"status": "ok", "enabled": row_ref["enabled"] if row_ref else "1"}
+            return self._toggle_shaper_row(rows, endpoint)
 
         return {"status": "ok"}
 
@@ -483,6 +494,9 @@ class MockOPNsenseClient:
     ) -> dict[str, Any]:
         """Stub for tools that call the real client's request helper."""
         logger.debug("Mock _make_request: %s %s", method, endpoint)
+        if endpoint.startswith("/cake/"):
+            # The mock firewall has no os-cake plugin.
+            raise RequestError("HTTP 404: Endpoint not found")
         payload = kwargs.get("json")
         shaper_resp = self._traffic_shaper_mock(
             method, endpoint, payload=payload if isinstance(payload, dict) else None

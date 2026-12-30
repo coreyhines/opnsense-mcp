@@ -39,6 +39,7 @@ SHAPER_WRITE_TOOLS = frozenset(
         "toggle_shaper_rule",
         "delete_shaper_rule",
         "apply_shaper",
+        "flushreload_shaper",
         "restore_shaper_snapshot",
         "apply_shaper_preset",
     }

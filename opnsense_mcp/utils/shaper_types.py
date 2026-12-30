@@ -9,6 +9,8 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from typing import Any
 
+from opnsense_mcp.utils.shaper_snapshot_store import snapshot_notes
+
 # ---------------------------------------------------------------------------
 # Status constants
 # ---------------------------------------------------------------------------
@@ -49,8 +51,11 @@ INTERPRETATION_VERDICTS: frozenset[str] = _SEVERITY_STATUSES
 # Scheduler constants
 # ---------------------------------------------------------------------------
 
+# The model's option list. Blank is Weighted Fair Queueing and ``rr`` is Deficit
+# Round Robin. CoDel and PIE are the codel_enable/pie_enable flags on a pipe or
+# queue, not schedulers.
 PIPE_SCHEDULERS: frozenset[str] = frozenset(
-    {"fq_codel", "fifo", "fq_pie", "qfq", "rr", "drr", "wfq", "codel", "pie", ""}
+    {"fifo", "rr", "qfq", "fq_codel", "fq_pie", ""}
 )
 
 # ---------------------------------------------------------------------------
@@ -66,10 +71,9 @@ DEFAULT_WAN_INTERFACES: frozenset[str] = frozenset({"wan"})
 AUDIT_CODES: dict[str, str] = {
     "PIPES_MISSING": "Download or upload pipe missing or disabled",
     "SCHEDULER_NOT_FQCODEL": "WAN pipe scheduler is not FQ-CoDel",
-    "SCHEDULER_DRIFT": "Config scheduler does not match runtime statistics scheduler",
     "PIPE_NOT_IN_RUNTIME": "Enabled pipe is configured but absent from runtime statistics",
     "STATISTICS_UNAVAILABLE": "Runtime statistics unreadable; config-vs-kernel checks skipped",
-    "IPV6_MISSING": "Missing paired IPv6 shaper rules for WAN in/out",
+    "IPV6_MISSING": "IPv4 is shaped but IPv6 is not, for WAN in/out",
     "BW_ISP_RATE": "Pipe bandwidth exceeds 85–95% of reference ISP rate",
     "BW_EXCEEDS_LINE_RATE": "Pipe bandwidth exceeds WAN interface physical line rate",
     "ECN_DISABLED": "ECN not enabled on FQ-CoDel pipe",
@@ -77,6 +81,11 @@ AUDIT_CODES: dict[str, str] = {
     "QUEUE_WRONG_PIPE": "Queue linked to unexpected or missing pipe",
     "RULE_TARGETS_PIPE": "Rule targets a pipe directly instead of a queue",
     "GLOBAL_DISABLED": "Global traffic shaper is disabled",
+    "CAKE_UNCHECKED": "CAKE could not be checked",
+    "CAKE_NOT_LIVE": "The running shaper does not match an enabled CAKE entry",
+    "CAKE_PIPE_MASKED": "CAKE entry on a pipe with a mask",
+    "CAKE_PIPE_DISABLED": "CAKE entry on a disabled pipe",
+    "CAKE_RULE_BYPASS": "Rule sends traffic past CAKE",
     "RULE_PKTS_ZERO": "Rule has zero packets while WAN traffic is expected",
 }
 
@@ -94,13 +103,15 @@ class FlatShaperPipe(TypedDict, total=False):
     """Flat representation of one OPNsense traffic shaper pipe."""
 
     uuid: str
-    number: str
+    number: str  # ipfw pipe number, assigned by OPNsense
+    queue_size: int | None  # slots, 2-100; None is the dummynet default
     description: str
     enabled: bool
     bandwidth: int
     bandwidth_metric: str  # bit|Kbit|Mbit|Gbit
     scheduler: str  # fq_codel|fifo|fq_pie|qfq|rr|""
     mask: str
+    buckets: int | None
     codel_enable: bool
     codel_target_ms: int | None
     codel_interval_ms: int | None
@@ -109,6 +120,7 @@ class FlatShaperPipe(TypedDict, total=False):
     fqcodel_limit: int | None
     fqcodel_flows: int | None
     pie_enable: bool
+    delay_ms: int | None
 
 
 class FlatShaperQueue(TypedDict, total=False):
@@ -120,6 +132,7 @@ class FlatShaperQueue(TypedDict, total=False):
     pipe_uuid: str
     weight: int
     mask: str
+    buckets: int | None
     codel_enable: bool
     codel_target_ms: int | None
     codel_interval_ms: int | None
@@ -135,11 +148,14 @@ class FlatShaperRule(TypedDict, total=False):
     enabled: bool
     interface: str
     interface2: str | None
-    direction: str  # in|out|both
+    direction: str  # in|out|"" (both)
     proto: str  # ip|ip6|tcp|udp|…
+    iplen: int | None
     source: str
+    source_not: bool
     source_port: str | None
     destination: str
+    destination_not: bool
     destination_port: str | None
     dscp: str | None
     target_uuid: str
@@ -159,6 +175,7 @@ class ShaperToolResponse(TypedDict, total=False):
     summary: str
     hints: list[str]
     snapshot_id: str
+    snapshot_persisted: bool
     baseline_id: str
 
 
@@ -187,6 +204,12 @@ def make_tool_response(
     }
     if snapshot_id is not None:
         resp["snapshot_id"] = snapshot_id
+        # Here rather than in each tool, so no answer hands out an id without
+        # saying that it will not survive a restart.
+        persisted, notes = snapshot_notes(snapshot_id)
+        if persisted is not None:
+            resp["snapshot_persisted"] = persisted
+            resp["hints"] = [*resp["hints"], *notes]
     if baseline_id is not None:
         resp["baseline_id"] = baseline_id
     return resp

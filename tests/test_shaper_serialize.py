@@ -128,14 +128,13 @@ def test_serialize_pipe_api_post_wraps_and_flattens_enums():
     assert inner["bandwidthMetric"] == "Mbit"
 
 
-def test_merge_pipe_api_post_preserves_template_fields():
+def test_merge_pipe_api_post_holds_only_the_change():
     uuid = "e93038e5-1234-5678-abcd-000000000001"
     template = load("settings_get.json")["ts"]["pipes"][uuid]
     flat = normalize_pipe({"uuid": uuid, **template})
     flat["bandwidth"] = 999
     post = merge_flat_into_pipe_api_post(template, flat)
-    assert post["pipe"]["bandwidth"] == "999"
-    assert post["pipe"]["scheduler"] == "fq_codel"
+    assert post == {"pipe": {"bandwidth": "999"}}
 
 
 def test_serialize_pipe_bandwidth_metric_is_enum_dict():
@@ -144,10 +143,17 @@ def test_serialize_pipe_bandwidth_metric_is_enum_dict():
     assert payload["bandwidthMetric"]["Mbit"]["selected"] == 1
 
 
-def test_serialize_pipe_number_maps_to_queue_field():
-    flat = normalize_pipe(load("search_pipes.json")["rows"][0])
+def test_serialize_pipe_number_and_queue_size_have_their_own_fields():
+    flat = normalize_pipe({**load("search_pipes.json")["rows"][0], "queue": "50"})
     payload = serialize_pipe(flat)
-    assert payload["queue"] == "10000"
+    assert payload["number"] == "10000"
+    assert payload["queue"] == "50"
+
+
+def test_serialize_pipe_without_a_number_or_queue_size():
+    payload = serialize_pipe({"description": "p", "bandwidth": 10})
+    assert "number" not in payload
+    assert payload["queue"] == ""
 
 
 def test_serialize_pipe_ecn_string():
@@ -177,11 +183,10 @@ def test_round_trip_pipe_from_settings_get():
     assert normalize_pipe(serialize_pipe(flat)) == flat
 
 
-def test_round_trip_pipe_with_template():
+def test_serialize_pipe_with_an_equal_template_is_empty():
     uuid = "e93038e5-1234-5678-abcd-000000000001"
     flat = normalize_pipe({"uuid": uuid, **settings_pipe(uuid)})
-    payload = serialize_pipe(flat, template=settings_pipe(uuid))
-    assert normalize_pipe({"uuid": uuid, **payload}) == flat
+    assert serialize_pipe(flat, template=settings_pipe(uuid)) == {}
 
 
 # ---------------------------------------------------------------------------
@@ -218,7 +223,7 @@ def test_round_trip_queue_from_search():
 def test_round_trip_queue_from_settings_get():
     uuid = "84c6c7d8-1234-5678-abcd-000000000003"
     flat = normalize_queue({"uuid": uuid, **settings_queue(uuid)})
-    payload = serialize_queue(flat, PIPE_DESCRIPTIONS, template=settings_queue(uuid))
+    payload = serialize_queue(flat, PIPE_DESCRIPTIONS)
     assert normalize_queue({"uuid": uuid, **payload}) == flat
 
 
@@ -247,10 +252,12 @@ def test_serialize_rule_direction_is_enum_dict():
     assert payload["direction"]["out"]["selected"] == 0
 
 
-def test_serialize_rule_none_source_port_is_empty_string():
+def test_serialize_rule_without_ports_posts_any():
     flat = normalize_rule(load("search_rules.json")["rows"][0])
+    flat["source_port"] = flat["destination_port"] = None
     payload = serialize_rule(flat, TARGET_DESCRIPTIONS)
-    assert payload["source_port"] == ""
+    assert payload["src_port"] == payload["dst_port"] == "any"
+    assert not {"source_port", "destination_port"} & set(payload)
 
 
 def test_serialize_rule_sequence_is_string():
@@ -274,30 +281,30 @@ def test_round_trip_rule_from_search_upload():
 def test_round_trip_rule_from_settings_get():
     uuid = "690c995b-1234-5678-abcd-000000000005"
     flat = normalize_rule({"uuid": uuid, **settings_rule(uuid)})
-    payload = serialize_rule(flat, TARGET_DESCRIPTIONS, template=settings_rule(uuid))
+    payload = serialize_rule(flat, TARGET_DESCRIPTIONS)
     assert normalize_rule({"uuid": uuid, **payload}) == flat
 
 
 # ---------------------------------------------------------------------------
-# merge_flat_into_* — preserve unmapped template fields
+# merge_flat_into_* — only what changed, never an unmapped template field
 # ---------------------------------------------------------------------------
 
 
-def test_merge_pipe_preserves_unmapped_fields():
+def test_merge_pipe_leaves_unmapped_fields_out():
     uuid = "e93038e5-1234-5678-abcd-000000000001"
     template = {**settings_pipe(uuid), "origin": "custom-plugin"}
-    flat = normalize_pipe({"uuid": uuid, **settings_pipe(uuid)})
-    merged = merge_flat_into_pipe(template, flat)
-    assert merged["origin"] == "custom-plugin"
+    flat = normalize_pipe({"uuid": uuid, **settings_pipe(uuid)}) | {"bandwidth": 5}
+    assert merge_flat_into_pipe(template, flat) == {"bandwidth": "5"}
 
 
 def test_merge_pipe_reuses_template_enum_options():
     uuid = "e93038e5-1234-5678-abcd-000000000001"
     template = settings_pipe(uuid)
-    flat = normalize_pipe({"uuid": uuid, **template})
+    flat = normalize_pipe({"uuid": uuid, **template}) | {"scheduler": "fifo"}
     merged = merge_flat_into_pipe(template, flat)
     # Full scheduler option set from the template is retained.
     assert set(merged["scheduler"]) == set(template["scheduler"])
+    assert merged["scheduler"]["fifo"]["selected"] == 1
 
 
 def test_merge_pipe_applies_flat_change():
@@ -322,43 +329,25 @@ def test_merge_pipe_does_not_mutate_template():
     assert template["scheduler"]["fifo"]["selected"] == 0
 
 
-def test_merge_queue_preserves_unmapped_fields():
+def test_merge_queue_leaves_unmapped_fields_out():
     uuid = "84c6c7d8-1234-5678-abcd-000000000003"
-    template = {**settings_queue(uuid), "buckets": "64"}
-    flat = normalize_queue({"uuid": uuid, **settings_queue(uuid)})
-    merged = merge_flat_into_queue(template, flat)
-    assert merged["buckets"] == "64"
+    template = {**settings_queue(uuid), "origin": "TrafficShaper"}
+    flat = normalize_queue({"uuid": uuid, **settings_queue(uuid)}) | {"weight": 5}
+    assert merge_flat_into_queue(template, flat) == {"weight": "5"}
 
 
-def test_merge_queue_round_trips():
-    uuid = "84c6c7d8-1234-5678-abcd-000000000003"
-    template = settings_queue(uuid)
-    flat = normalize_queue({"uuid": uuid, **template})
-    merged = merge_flat_into_queue(template, flat)
-    assert normalize_queue({"uuid": uuid, **merged}) == flat
-
-
-def test_merge_rule_preserves_unmapped_fields():
+def test_merge_rule_leaves_unmapped_fields_out():
     uuid = "690c995b-1234-5678-abcd-000000000005"
     template = {**settings_rule(uuid), "log": "1"}
-    flat = normalize_rule({"uuid": uuid, **settings_rule(uuid)})
-    merged = merge_flat_into_rule(template, flat)
-    assert merged["log"] == "1"
-
-
-def test_merge_rule_round_trips():
-    uuid = "690c995b-1234-5678-abcd-000000000005"
-    template = settings_rule(uuid)
-    flat = normalize_rule({"uuid": uuid, **template})
-    merged = merge_flat_into_rule(template, flat)
-    assert normalize_rule({"uuid": uuid, **merged}) == flat
+    flat = normalize_rule({"uuid": uuid, **settings_rule(uuid)}) | {"sequence": 9}
+    assert merge_flat_into_rule(template, flat) == {"sequence": "9"}
 
 
 def test_merge_rule_clears_interface2_when_none():
     uuid = "690c995b-1234-5678-abcd-000000000005"
-    template = settings_rule(uuid)
-    flat = normalize_rule({"uuid": uuid, **template})
-    assert flat["interface2"] is None
+    template = settings_rule(uuid) | {"interface2": {"lan": {"selected": 1}}}
+    flat = normalize_rule({"uuid": uuid, **template}) | {"interface2": None}
     merged = merge_flat_into_rule(template, flat)
     # interface2 normalizes back to None (empty/cleared enum).
+    assert set(merged) == {"interface2"}
     assert normalize_rule({"uuid": uuid, **merged})["interface2"] is None

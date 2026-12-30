@@ -16,7 +16,8 @@
       "fqcodel_limit": "",
       "fqcodel_flows": "",
       "pie_enable": "0",
-      "queue": "10000"
+      "number": "10000",
+      "queue": ""
     },
     {
       "uuid": "f9b19d27-1234-5678-abcd-000000000002",
@@ -34,7 +35,8 @@
       "fqcodel_limit": "",
       "fqcodel_flows": "",
       "pie_enable": "0",
-      "queue": "10001"
+      "number": "10001",
+      "queue": ""
     }
   ],
   "rowCount": 2,

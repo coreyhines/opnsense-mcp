@@ -6,39 +6,20 @@ Pure functions — no I/O, no OPNsense API calls.
 from __future__ import annotations
 
 import re
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.utils.shaper_types import (
-    AUDIT_CODES,
-    TOOL_STATUS_CRITICAL,
     TOOL_STATUS_SUCCESS,
     TOOL_STATUS_WARNING,
     InterpretationResult,
 )
 
-# ---------------------------------------------------------------------------
-# Scheduler alias map: config key → canonical normalised runtime string
-#
-# OPNsense service/statistics reports sched_type in various casings
-# (e.g. "FIFO", "FQ_CODEL").  We normalise both sides to lowercase+underscore
-# before comparing, so the map values just reflect the expected normalised form.
-# ---------------------------------------------------------------------------
+if TYPE_CHECKING:
+    from collections.abc import Collection
 
 _HIGH_LOAD_PKTS = 100_000
 _QUEUE_FLOWS_WARN = 10
 _BW_MISMATCH_RATIO = 0.05
-
-RUNTIME_SCHEDULER_ALIASES: dict[str, str] = {
-    "fq_codel": "fq_codel",
-    "fifo": "fifo",
-    "fq_pie": "fq_pie",
-    "qfq": "qfq",
-    "rr": "rr",
-    "drr": "drr",
-    "wfq": "wfq",
-    "codel": "codel",
-    "pie": "pie",
-}
 
 # ---------------------------------------------------------------------------
 # Module-level baseline store (session-scoped; not thread-safe by design)
@@ -63,28 +44,36 @@ def clear_baselines() -> None:
 
 
 # ---------------------------------------------------------------------------
-# Scheduler matching
+# Which scheduler runs
 # ---------------------------------------------------------------------------
 
 
-def _normalise_sched(s: str) -> str:
-    """Lowercase + replace hyphens with underscores for scheduler comparison."""
-    return s.lower().replace("-", "_").strip()
+def label_schedulers(
+    statistics: dict[str, Any], cake_pipes: Collection[str]
+) -> dict[str, Any]:
+    """Return *statistics* without passing the template scheduler off as running.
 
-
-def scheduler_matches(config: str, runtime: str) -> bool:
-    """Return True when *runtime* scheduler type matches the *config* key.
-
-    Both sides are normalised to lowercase/underscore before comparison so
-    OPNsense capitalisation differences (FIFO vs fifo, FQ_CODEL vs fq_codel)
-    are handled transparently.
+    ``dummynet_stats.py`` reads a pipe's ``scheduler`` block from ``dnctl pipe
+    show``, which prints the pipe's own template flowset and the FIFO behind
+    it. The configured scheduler is in ``dnctl sched show``; the script reads
+    that as well, but ``statisticsAction`` drops it. So the block says FIFO on
+    an FQ-CoDel pipe too. It is renamed to ``template_scheduler``, and
+    ``running_scheduler`` is ``CAKE`` for the pipe numbers in *cake_pipes*, or
+    None for "the API does not say".
     """
-    if not config or not runtime:
-        return False
-    expected = RUNTIME_SCHEDULER_ALIASES.get(
-        _normalise_sched(config), _normalise_sched(config)
-    )
-    return _normalise_sched(runtime) == expected
+    items = statistics.get("items") if isinstance(statistics, dict) else None
+    if not isinstance(items, list):
+        return statistics
+    labelled = []
+    for item in items:
+        if isinstance(item, dict) and item.get("type") == "pipe":
+            item = dict(item)
+            if "scheduler" in item:
+                item["template_scheduler"] = item.pop("scheduler")
+            number = _pipe_number(item)
+            item["running_scheduler"] = "CAKE" if number in cake_pipes else None
+        labelled.append(item)
+    return {**statistics, "items": labelled}
 
 
 def _pipe_number(pipe_item: dict[str, Any]) -> str:
@@ -94,36 +83,6 @@ def _pipe_number(pipe_item: dict[str, Any]) -> str:
         if value is not None and str(value).strip():
             return str(value).strip()
     return ""
-
-
-def _flowset_sched_nr(pipe_item: dict[str, Any]) -> str:
-    """Return ``sched_nr`` from a statistics pipe ``flowset`` (dict or list)."""
-    flowset = pipe_item.get("flowset")
-    if isinstance(flowset, dict):
-        return str(flowset.get("sched_nr") or "").strip()
-    if isinstance(flowset, list):
-        for entry in flowset:
-            if isinstance(entry, dict) and entry.get("sched_nr"):
-                return str(entry["sched_nr"]).strip()
-    return ""
-
-
-def fqcodel_statistics_layout_ok(
-    runtime_pipe: dict[str, Any],
-    config_scheduler: str,
-) -> bool:
-    """Return True when statistics layout matches expected FQ-CoDel (OPNsense #8572).
-
-    On FQ-CoDel pipes the inner flowset reports ``FIFO`` while the real AQM is
-    the pipe scheduler. When ``flowset.sched_nr`` equals the pipe number, that
-    layout is expected — not scheduler drift.
-    """
-    sched = _normalise_sched(config_scheduler)
-    if sched not in ("fq_codel", "fq_pie"):
-        return False
-    pipe_nr = _pipe_number(runtime_pipe)
-    sched_nr = _flowset_sched_nr(runtime_pipe)
-    return bool(pipe_nr and sched_nr == pipe_nr)
 
 
 # ---------------------------------------------------------------------------
@@ -267,7 +226,7 @@ def interpret_statistics(
     Args:
         statistics: Raw API response ``{"status": "ok", "items": [...]}``.
         pipes: Optional list of flat pipe dicts (each with ``uuid`` and
-               ``scheduler`` keys) used to detect config/runtime scheduler drift.
+               ``scheduler`` keys) for the ECN and bandwidth checks.
         baseline_id: If provided, look up a prior baseline snapshot and compute
                      per-rule pkts/bytes deltas.
 
@@ -281,33 +240,12 @@ def interpret_statistics(
     rule_stats = _build_rule_stats(rules)
 
     hints: list[str] = []
-    has_critical = False
     has_warning = False
     config_by_uuid: dict[str, dict[str, Any]] = {}
     if pipes is not None:
         config_by_uuid = {p["uuid"]: p for p in pipes if "uuid" in p}
 
     total_rule_pkts = sum(int(r.get("pkts") or 0) for r in rules)
-
-    # --- Scheduler drift check ---
-    if pipes is not None:
-        for rp in runtime_pipes:
-            uuid = rp.get("uuid", "")
-            config_pipe = config_by_uuid.get(uuid)
-            if config_pipe is None:
-                continue
-            config_sched = config_pipe.get("scheduler", "")
-            runtime_sched = rp.get("scheduler", {}).get("sched_type", "")
-            if config_sched and not scheduler_matches(config_sched, runtime_sched):
-                if fqcodel_statistics_layout_ok(rp, config_sched):
-                    continue
-                desc = config_pipe.get("description", uuid)
-                hints.append(
-                    f"[SCHEDULER_DRIFT] {desc}: "
-                    f"config={config_sched!r} but runtime sched_type={runtime_sched!r} — "
-                    "reconfigure or rewrite the pipe to apply the configured scheduler."
-                )
-                has_critical = True
 
     # --- Flowset drop counters ---
     for rp in runtime_pipes:
@@ -354,23 +292,10 @@ def interpret_statistics(
             config_pipe = config_by_uuid.get(uuid)
             if config_pipe is None or not config_pipe.get("codel_ecn_enable"):
                 continue
-            config_sched = config_pipe.get("scheduler", "")
-            if _normalise_sched(config_sched) != "fq_codel":
+            if str(config_pipe.get("scheduler") or "").lower() != "fq_codel":
                 continue
-            runtime_scheduler = rp.get("scheduler") or {}
-            runtime_sched_type = runtime_scheduler.get("sched_type", "")
             desc = config_pipe.get("description", uuid)
-            if config_sched and not scheduler_matches(config_sched, runtime_sched_type):
-                if fqcodel_statistics_layout_ok(rp, config_sched):
-                    pass
-                else:
-                    hints.append(
-                        f"[ECN_INEFFECTIVE] {desc}: ECN enabled in config but runtime "
-                        f"scheduler is {runtime_sched_type!r} — ECN requires active FQ-CoDel."
-                    )
-                    has_warning = True
-                    continue
-            runtime_ecn = _runtime_ecn_enabled(runtime_scheduler)
+            runtime_ecn = _runtime_ecn_enabled(rp.get("scheduler") or {})
             if runtime_ecn is False:
                 hints.append(
                     f"[ECN_RUNTIME_OFF] {desc}: ECN enabled in config but runtime "
@@ -410,12 +335,7 @@ def interpret_statistics(
             has_warning = True
 
     # --- Verdict ---
-    if has_critical:
-        verdict = TOOL_STATUS_CRITICAL
-    elif has_warning:
-        verdict = TOOL_STATUS_WARNING
-    else:
-        verdict = TOOL_STATUS_SUCCESS
+    verdict = TOOL_STATUS_WARNING if has_warning else TOOL_STATUS_SUCCESS
 
     # --- Baseline delta ---
     baseline_delta: dict[str, Any] | None = None

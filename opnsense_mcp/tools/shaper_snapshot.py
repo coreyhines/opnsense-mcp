@@ -1,4 +1,4 @@
-"""Restore traffic shaper configuration from a session snapshot."""
+"""Restore traffic shaper configuration from a snapshot."""
 
 from __future__ import annotations
 
@@ -7,19 +7,23 @@ import secrets
 import time
 from typing import TYPE_CHECKING, Any
 
+from opnsense_mcp.utils.shaper_cake import CakeError
+from opnsense_mcp.utils.shaper_cake_restore import CakePlan, plan_cake_restore
 from opnsense_mcp.utils.shaper_mutation import (
     apply_snapshot_restore,
     capture_pre_mutation_snapshot,
     finish_mutation,
     plan_orphan_removal,
 )
-from opnsense_mcp.utils.shaper_snapshot_store import get_snapshot
+from opnsense_mcp.utils.shaper_snapshot_store import SnapshotError, get_snapshot
 from opnsense_mcp.utils.shaper_types import (
     TOOL_STATUS_CONFIRMATION_REQUIRED,
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
+    TOOL_STATUS_WARNING,
     make_tool_response,
 )
+from opnsense_mcp.utils.shaper_write_helpers import strict_write_flags
 
 if TYPE_CHECKING:
     from opnsense_mcp.utils.api import OPNsenseClient
@@ -32,7 +36,8 @@ ClientT = "OPNsenseClient | MockOPNsenseClient | None"
 _ORPHAN_TOKEN_TTL_SECONDS = 300
 
 # token -> {"snapshot_id", "targets", "expires"}. A token confirms one
-# snapshot and one exact deletion set; it is consumed on first use.
+# snapshot and one exact set of deletions, plus the change of dummynet module if
+# there is one; it is consumed on first use.
 _orphan_tokens: dict[str, dict[str, Any]] = {}
 
 
@@ -80,9 +85,11 @@ class RestoreShaperSnapshotTool:
     name = "restore_shaper_snapshot"
     description = (
         "Restore traffic shaper config from a prior snapshot_id, recreating "
-        "pipes/queues/rules deleted since. Set remove_orphans=true to also "
-        "delete pipes/queues/rules not in the snapshot; that returns a "
-        "deletion plan and a confirm token first."
+        "pipes/queues/rules/CAKE entries deleted since. Set remove_orphans=true "
+        "to also delete those not in the snapshot; that returns a deletion plan "
+        "and a confirm token first. CAKE's subtick and subtick_scope are "
+        "reported, not restored. A restore that would make the firewall load or "
+        "unload the sub-tick dummynet module also needs a confirm token"
     )
     input_schema: dict[str, Any] = {
         "type": "object",
@@ -97,8 +104,8 @@ class RestoreShaperSnapshotTool:
             "confirm": {
                 "type": "string",
                 "description": (
-                    "Token from a prior remove_orphans call; confirms that "
-                    "snapshot and that exact deletion set"
+                    "Token from a prior call; confirms that snapshot and that "
+                    "exact deletion set and kernel module change"
                 ),
             },
         },
@@ -108,62 +115,101 @@ class RestoreShaperSnapshotTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
-    async def _confirm_orphans(
+    async def _plan(
         self,
-        snapshot_id: str,
+        snap: dict[str, Any],
+        *,
+        remove_orphans: bool,
         confirm: str,
-    ) -> tuple[dict[str, list[str]] | None, dict[str, Any] | None]:
-        """Return ``(orphans, None)`` to proceed, or ``(None, response)`` to stop.
+    ) -> tuple[dict[str, list[str]], CakePlan] | dict[str, Any]:
+        """What to delete and what to do with CAKE, or the answer to stop with.
 
         One boolean used to authorize deleting every live object missing from
         the snapshot, with no preview. Deletes now need a token bound to the
         snapshot and the exact uuid set, and abort if that set has changed.
         """
-        snap = get_snapshot(snapshot_id) or {}
+        snapshot_id = snap["snapshot_id"]
+        orphans: dict[str, list[str]] = {}
         try:
-            orphans = await plan_orphan_removal(self.client, snap)
+            if remove_orphans:
+                orphans = await plan_orphan_removal(self.client, snap)
+            cake = await plan_cake_restore(
+                self.client,
+                snap,
+                pipe_orphans=orphans.get("pipes", []),
+                remove_orphans=remove_orphans,
+            )
+        except CakeError as exc:
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={
+                    "error": str(exc),
+                    "error_code": exc.code,
+                    "applied": False,
+                },
+                summary=f"**Error:** {exc} Nothing was changed.",
+            )
         except Exception as exc:
-            logger.exception("Failed to plan orphan removal")
-            return None, make_tool_response(
+            logger.exception("Failed to plan the restore")
+            return make_tool_response(
                 status=TOOL_STATUS_ERROR,
                 structured={"error": str(exc), "applied": False},
                 summary=f"**Error:** Could not read live shaper objects — {exc}.",
             )
-        targets = _deletion_targets(orphans)
+        plan = dict(orphans)
+        if remove_orphans and not cake.left_alone:
+            plan["cake_entries"] = cake.orphans
+        targets = _deletion_targets(plan)
+        delete_count = len(targets)
+        if cake.module:
+            targets |= {("dummynet_module", cake.module)}
         if not targets:
-            return orphans, None
+            return orphans, cake
+        module = {"dummynet_module_change": cake.module} if cake.module else {}
         if not confirm:
             token = _issue_orphan_token(snapshot_id, targets)
-            return None, make_tool_response(
+            effects = []
+            if delete_count:
+                effects.append(
+                    f"deletes {delete_count} object(s) listed in `deletion_plan`"
+                )
+            if cake.module:
+                effects.append(
+                    f"makes the firewall {cake.module} dummynet-st, the sub-tick "
+                    "kernel module, which removes and rebuilds every pipe"
+                )
+            return make_tool_response(
                 status=TOOL_STATUS_CONFIRMATION_REQUIRED,
                 structured={
                     "snapshot_id": snapshot_id,
-                    "deletion_plan": orphans,
-                    "delete_count": len(targets),
+                    "deletion_plan": plan,
+                    "delete_count": delete_count,
+                    **module,
                     "confirm_token": token,
                     "expires_in_s": _ORPHAN_TOKEN_TTL_SECONDS,
                     "applied": False,
                 },
                 summary=(
-                    f"**Confirmation required:** restoring `{snapshot_id}` with "
-                    f"remove_orphans deletes {len(targets)} object(s) listed in "
-                    f"`deletion_plan`. Call again with `confirm` = `{token}`."
+                    f"**Confirmation required:** restoring `{snapshot_id}` "
+                    f"{' and '.join(effects)}. Call again with `confirm` = `{token}`."
                 ),
+                hints=cake.hints(),
             )
         reason = _check_orphan_token(confirm, snapshot_id, targets)
         if not reason:
-            return orphans, None
+            return orphans, cake
         error = (
             "deletion set changed since confirmation"
             if reason == "changed"
             else "invalid or expired confirm token"
         )
-        return None, make_tool_response(
+        return make_tool_response(
             status=TOOL_STATUS_ERROR,
             structured={
                 "error": error,
                 "deletion_set_changed": reason == "changed",
-                "deletion_plan": orphans,
+                "deletion_plan": plan,
+                **module,
                 "applied": False,
             },
             summary=(
@@ -172,6 +218,7 @@ class RestoreShaperSnapshotTool:
             ),
         )
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         snapshot_id = str(params.get("snapshot_id") or "").strip()
@@ -183,20 +230,33 @@ class RestoreShaperSnapshotTool:
                 structured={"error": "client and snapshot_id required"},
                 summary="**Error:** Client and snapshot_id required.",
             )
-        snap = get_snapshot(snapshot_id)
+        try:
+            snap = get_snapshot(snapshot_id)
+        except SnapshotError as exc:
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={
+                    "error": str(exc),
+                    "error_code": "snapshot_damaged",
+                    "snapshot_id": snapshot_id,
+                    "applied": False,
+                },
+                summary=f"**Error:** {exc}. Nothing was changed.",
+            )
         if snap is None:
             return make_tool_response(
                 status=TOOL_STATUS_ERROR,
                 structured={"error": "snapshot not found", "snapshot_id": snapshot_id},
                 summary=f"**Error:** Snapshot `{snapshot_id}` not found.",
             )
-        orphans: dict[str, list[str]] | None = None
-        if remove_orphans:
-            orphans, stop = await self._confirm_orphans(
-                snapshot_id, str(params.get("confirm") or "").strip()
-            )
-            if stop is not None:
-                return stop
+        plan = await self._plan(
+            snap,
+            remove_orphans=remove_orphans,
+            confirm=str(params.get("confirm") or "").strip(),
+        )
+        if isinstance(plan, dict):
+            return plan
+        orphans, cake = plan
         pre_restore_id = await capture_pre_mutation_snapshot(
             self.client,
             description=f"Before restore snapshot {snapshot_id}",
@@ -208,6 +268,7 @@ class RestoreShaperSnapshotTool:
                 snap,
                 orphans=orphans,
                 results=results,
+                cake=cake,
             )
         except Exception as exc:
             logger.exception("Failed to restore snapshot")
@@ -231,9 +292,8 @@ class RestoreShaperSnapshotTool:
             for r in results
             if (su := r.get("snapshot_uuid"))
         ]
-        orphan_count = sum(
-            1 for r in results if str(r.get("action", "")).startswith("del_")
-        )
+        deletes = [r["action"] for r in results if r["action"].startswith("del_")]
+        orphan_count = len(deletes)
         structured: dict[str, Any] = {
             "restored": resource_updates,
             "resource_updates": resource_updates,
@@ -244,6 +304,7 @@ class RestoreShaperSnapshotTool:
             "pre_restore_snapshot_id": pre_restore_id,
             "remove_orphans": remove_orphans,
             "orphans_removed": orphan_count,
+            "cake": cake.report(),
         }
         summary = (
             f"**Restored snapshot** `{snapshot_id}` "
@@ -254,6 +315,8 @@ class RestoreShaperSnapshotTool:
         if orphan_count:
             summary += f", {orphan_count} orphan(s) removed"
         summary += ")."
+        hints = cake.hints()
+        summary += "".join(f" {hint}" for hint in hints)
         # A delete leaves its dummynet pipe running after reconfigure, so a
         # restore that removed anything is checked against the kernel before
         # it reports applied, the same gate the single deletes use.
@@ -263,6 +326,8 @@ class RestoreShaperSnapshotTool:
             apply=apply,
             summary=summary,
             structured=structured,
-            status=TOOL_STATUS_SUCCESS,
-            verify_kernel=orphan_count > 0,
+            hints=hints,
+            status=TOOL_STATUS_WARNING if cake.incomplete else TOOL_STATUS_SUCCESS,
+            verify_kernel=any(action != "del_cake_entry" for action in deletes),
+            verify_cake=cake if cake.needs_check else None,
         )

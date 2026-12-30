@@ -143,7 +143,7 @@ class TestBuildRestorePlan:
         assert len(plan["pipes"]) == 2
         assert len(plan["queues"]) == 2
         assert len(plan["rules"]) == 2
-        assert plan["settings"] == settings
+        assert "settings" not in plan
         assert plan["pipes"][0]["action"] == "set_pipe"
 
 

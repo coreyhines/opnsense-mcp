@@ -7,13 +7,27 @@ from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
     SHAPER_LIST_SEARCH_SCHEMA,
+    fetch_shaper_node,
     parse_shaper_search_options,
     search_shaper_pipes,
+    shaper_not_found_response,
+)
+from opnsense_mcp.utils.shaper_fields import (
+    PIPE_FIELDS,
+    FieldRefusedError,
+    create_properties,
+    parse_create,
+    parse_update,
+    refuse_codel_with_pie,
+    refused_field_response,
+    update_properties,
 )
 from opnsense_mcp.utils.shaper_mutation import (
+    TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
     finish_mutation,
     mutation_snapshot_for_tool,
+    toggle_shaper_resource,
 )
 from opnsense_mcp.utils.shaper_normalize import normalize_pipe
 from opnsense_mcp.utils.shaper_serialize import (
@@ -34,6 +48,7 @@ from opnsense_mcp.utils.shaper_write_helpers import (
     has_bandwidth_guardrail_error,
     issue_delete_confirm_token,
     shaper_api_result_ok,
+    strict_write_flags,
     validate_delete_confirm_token,
 )
 
@@ -232,11 +247,7 @@ class GetShaperPipeTool:
 
         try:
             if uuid:
-                resp = await self.client._make_request(
-                    "GET",
-                    f"/trafficshaper/settings/get_pipe/{uuid}",
-                )
-                row = resp.get("pipe") or {}
+                row = await fetch_shaper_node(self.client, "pipe", uuid)
                 if row:
                     pipe = normalize_pipe({**row, "uuid": row.get("uuid", uuid)})
                 else:
@@ -283,33 +294,6 @@ class GetShaperPipeTool:
         )
 
 
-def _flat_pipe_from_params(params: dict[str, Any], *, uuid: str = "") -> FlatShaperPipe:
-    """Build a flat pipe record from MCP tool parameters."""
-    flat: FlatShaperPipe = {
-        "description": str(params.get("description") or ""),
-        "enabled": bool(params.get("enabled", True)),
-        "bandwidth": int(params.get("bandwidth") or 0),
-        "bandwidth_metric": str(params.get("bandwidth_metric") or "Mbit"),
-        "scheduler": str(params.get("scheduler") or "fq_codel"),
-        "mask": str(params.get("mask") or "none"),
-        "codel_enable": bool(params.get("codel_enable", False)),
-        "codel_ecn_enable": bool(params.get("codel_ecn_enable", True)),
-        "pie_enable": bool(params.get("pie_enable", False)),
-    }
-    if uuid:
-        flat["uuid"] = uuid
-    for key in (
-        "codel_target_ms",
-        "codel_interval_ms",
-        "fqcodel_quantum",
-        "fqcodel_limit",
-        "fqcodel_flows",
-    ):
-        if params.get(key) is not None:
-            flat[key] = params[key]  # type: ignore[literal-required]
-    return flat
-
-
 class AddShaperPipeTool:
     """Create a traffic shaper pipe."""
 
@@ -318,11 +302,7 @@ class AddShaperPipeTool:
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "description": {"type": "string"},
-            "bandwidth": {"type": "integer"},
-            "bandwidth_metric": {"type": "string", "default": "Mbit"},
-            "scheduler": {"type": "string", "default": "fq_codel"},
-            "enabled": {"type": "boolean", "default": True},
+            **create_properties(PIPE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -333,6 +313,7 @@ class AddShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -341,8 +322,11 @@ class AddShaperPipeTool:
                 structured={"error": "No client available"},
                 summary="**Error:** No OPNsense client configured.",
             )
+        try:
+            flat: FlatShaperPipe = parse_create(PIPE_FIELDS, params)  # type: ignore[assignment]
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         apply = bool(params.get("apply", True))
-        flat = _flat_pipe_from_params(params)
         hints = collect_pipe_bandwidth_hints(flat, params)
         if has_bandwidth_guardrail_error(hints):
             return make_tool_response(
@@ -397,11 +381,7 @@ class SetShaperPipeTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
-            "description": {"type": "string"},
-            "bandwidth": {"type": "integer"},
-            "bandwidth_metric": {"type": "string"},
-            "scheduler": {"type": "string"},
-            "enabled": {"type": "boolean"},
+            **update_properties(PIPE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -412,6 +392,7 @@ class SetShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         if not self.client:
@@ -427,28 +408,18 @@ class SetShaperPipeTool:
                 structured={"error": "uuid required"},
                 summary="**Error:** `uuid` is required.",
             )
+        try:
+            changes = parse_update(PIPE_FIELDS, params)
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         apply = bool(params.get("apply", True))
         try:
-            existing_resp = await self.client._make_request(
-                "GET",
-                f"/trafficshaper/settings/get_pipe/{uuid}",
-            )
-            existing_gui = existing_resp.get("pipe") or {}
+            existing_gui = await fetch_shaper_node(self.client, "pipe", uuid)
+            if not existing_gui:
+                return shaper_not_found_response("pipe", uuid)
             existing_flat = normalize_pipe({**existing_gui, "uuid": uuid})
-            proposed = dict(existing_flat)
-            for key in (
-                "description",
-                "bandwidth",
-                "bandwidth_metric",
-                "scheduler",
-                "enabled",
-                "mask",
-                "codel_enable",
-                "codel_ecn_enable",
-                "pie_enable",
-            ):
-                if key in params and params[key] is not None:
-                    proposed[key] = params[key]  # type: ignore[index]
+            proposed = {**existing_flat, **changes}
+            refuse_codel_with_pie(proposed)
             hints = collect_pipe_bandwidth_hints(proposed, params)
             if has_bandwidth_guardrail_error(hints):
                 return make_tool_response(
@@ -480,6 +451,8 @@ class SetShaperPipeTool:
             )
             if rejected is not None:
                 return rejected
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         except Exception as exc:
             logger.exception("Failed to set shaper pipe")
             return make_tool_response(
@@ -505,6 +478,7 @@ class ToggleShaperPipeTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
+            "enabled": TOGGLE_ENABLED_SCHEMA,
             "apply": {"type": "boolean", "default": True},
         },
         "required": ["uuid"],
@@ -513,43 +487,9 @@ class ToggleShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
-        params = params or {}
-        uuid = str(params.get("uuid") or "").strip()
-        apply = bool(params.get("apply", True))
-        if not self.client or not uuid:
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": "client and uuid required"},
-                summary="**Error:** Client and `uuid` required.",
-            )
-        try:
-            snapshot_id = await capture_pre_mutation_snapshot(
-                self.client, description=f"Before toggle pipe {uuid}"
-            )
-            result = await self.client._make_request(
-                "POST",
-                f"/trafficshaper/settings/toggle_pipe/{uuid}",
-            )
-            rejected = _failed_write_response(
-                result, action="toggle pipe", snapshot_id=snapshot_id
-            )
-            if rejected is not None:
-                return rejected
-        except Exception as exc:
-            logger.exception("Failed to toggle shaper pipe")
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": str(exc)},
-                summary=f"**Error:** Failed to toggle pipe — {exc}",
-            )
-        return await finish_mutation(
-            self.client,
-            snapshot_id=snapshot_id,
-            apply=apply,
-            summary=f"**Toggled pipe** `{uuid}` (enabled={result.get('enabled')}).",
-            structured={"uuid": uuid, "api_result": result},
-        )
+        return await toggle_shaper_resource(self.client, "pipe", params or {})
 
 
 class DeleteShaperPipeTool:
@@ -570,6 +510,7 @@ class DeleteShaperPipeTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
+    @strict_write_flags
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         params = params or {}
         uuid = str(params.get("uuid") or "").strip()

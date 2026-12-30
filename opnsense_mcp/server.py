@@ -147,7 +147,11 @@ from opnsense_mcp.tools.shaper_rules import (
     SetShaperRuleTool,
     ToggleShaperRuleTool,
 )
-from opnsense_mcp.tools.shaper_service import ApplyShaperTool, ShaperStatisticsTool
+from opnsense_mcp.tools.shaper_service import (
+    ApplyShaperTool,
+    FlushReloadShaperTool,
+    ShaperStatisticsTool,
+)
 from opnsense_mcp.tools.shaper_settings import GetShaperSettingsTool
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
 from opnsense_mcp.tools.system import SystemTool
@@ -549,6 +553,7 @@ def main() -> None:
         GetShaperSettingsTool(client),
         ShaperStatisticsTool(client),
         ApplyShaperTool(client),
+        FlushReloadShaperTool(client),
         RestoreShaperSnapshotTool(client),
         ApplyShaperPresetTool(client),
         AuditShaperConfigTool(client),

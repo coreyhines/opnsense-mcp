@@ -5,23 +5,91 @@ No I/O; no OPNsense API calls.  Session-scoped in-process state (tokens).
 
 from __future__ import annotations
 
+import functools
 import secrets
 import time
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.utils.shaper_serialize import (
+    PIPE_WIRE_NAMES,
+    QUEUE_WIRE_NAMES,
+    RULE_WIRE_NAMES,
     merge_flat_into_pipe,
     merge_flat_into_queue,
     merge_flat_into_rule,
+    same_flat_value,
 )
 from opnsense_mcp.utils.shaper_types import (
     DEFAULT_WAN_INTERFACES,
+    TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
     FlatShaperPipe,
     FlatShaperQueue,
     FlatShaperRule,
     make_tool_response,
 )
+
+if TYPE_CHECKING:
+    from collections.abc import Awaitable, Callable
+
+# ---------------------------------------------------------------------------
+# Booleans sent by callers
+# ---------------------------------------------------------------------------
+
+_WRITE_FLAGS = (
+    "enabled",
+    "codel_enable",
+    "codel_ecn_enable",
+    "pie_enable",
+    "source_not",
+    "destination_not",
+    "apply",
+    "capture_snapshot",
+    "remove_orphans",
+)
+
+
+def _strict_bool(name: str, raw: Any) -> bool:
+    """Read a caller's boolean by its text; ``bool("false")`` is true.
+
+    Raises:
+        ValueError: *raw* is not clearly on or off.
+    """
+    text = str(raw).strip().lower()
+    if text in {"1", "true"}:
+        return True
+    if text in {"0", "false"}:
+        return False
+    raise ValueError(f"{name} must be true or false, not {raw!r}")
+
+
+def strict_write_flags(
+    execute: Callable[[Any, dict[str, Any]], Awaitable[dict[str, Any]]],
+) -> Callable[..., Awaitable[dict[str, Any]]]:
+    """Give a write tool's ``execute`` real booleans, or refuse the call.
+
+    An unreadable flag is an error before anything is written, not a guess.
+    """
+
+    @functools.wraps(execute)
+    async def wrapper(
+        self: Any, params: dict[str, Any] | None = None
+    ) -> dict[str, Any]:
+        params = dict(params or {})
+        try:
+            for name in _WRITE_FLAGS:
+                if params.get(name) is not None:
+                    params[name] = _strict_bool(name, params[name])
+        except ValueError as exc:
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={"error": str(exc), "field": name, "applied": False},
+                summary=f"**Error:** {exc}.",
+            )
+        return await execute(self, params)
+
+    return wrapper
+
 
 # ---------------------------------------------------------------------------
 # Session-scoped delete confirmation tokens
@@ -119,56 +187,11 @@ def detect_idempotent_set(
     ignored.  None is treated as equal to an empty string ("") per OPNsense
     normalization conventions.
     """
-    # Keys that matter for pipe comparison
-    pipe_keys = {
-        "uuid",
-        "number",
-        "description",
-        "enabled",
-        "bandwidth",
-        "bandwidth_metric",
-        "scheduler",
-        "mask",
-        "codel_enable",
-        "codel_target_ms",
-        "codel_interval_ms",
-        "codel_ecn_enable",
-        "fqcodel_quantum",
-        "fqcodel_limit",
-        "fqcodel_flows",
-        "pie_enable",
-    }
-
-    queue_keys = {
-        "uuid",
-        "description",
-        "enabled",
-        "pipe_uuid",
-        "weight",
-        "mask",
-        "codel_enable",
-        "codel_target_ms",
-        "codel_interval_ms",
-        "codel_ecn_enable",
-        "pie_enable",
-    }
-
-    rule_keys = {
-        "uuid",
-        "description",
-        "enabled",
-        "interface",
-        "interface2",
-        "direction",
-        "proto",
-        "source",
-        "source_port",
-        "destination",
-        "destination_port",
-        "dscp",
-        "target_uuid",
-        "sequence",
-    }
+    # Every field a write can change. A hand-kept list here reports an update
+    # to a field it misses as unchanged, and drops it.
+    pipe_keys = {"uuid", *PIPE_WIRE_NAMES}
+    queue_keys = {"uuid", *QUEUE_WIRE_NAMES}
+    rule_keys = {"uuid", *RULE_WIRE_NAMES}
 
     def _same_value(a: Any, b: Any) -> bool:
         """Compare two values with None / empty-string equivalence."""
@@ -182,7 +205,7 @@ def detect_idempotent_set(
                 return _parse_boolish(a) == _parse_boolish(b)
             except (ValueError, TypeError):
                 return False
-        return a == b
+        return same_flat_value(a, b)
 
     def _compare_keys(keys: set[str], existing: dict, proposed: dict) -> bool:
         for key in keys:
@@ -415,6 +438,7 @@ def merge_flat_into_shaper_rule(
 # ---------------------------------------------------------------------------
 
 __all__ = [
+    "strict_write_flags",
     "issue_delete_confirm_token",
     "validate_delete_confirm_token",
     "detect_idempotent_set",

@@ -38,6 +38,17 @@ def _exposed_names() -> set[str]:
 _NOT_TOOLS = frozenset(
     {
         "del_item",
+        # CAKE settings and response keys of the shaper tools.
+        "cake_check",
+        "cake_verification",
+        "dummynet_module_change",
+        "not_in_snapshot",
+        "not_installed",
+        "not_restored",
+        "running_scheduler",
+        "snapshot_persisted",
+        "subtick_scope",
+        "template_scheduler",
         "rule_uuid",
         "snapshot_id",
         "client_id",

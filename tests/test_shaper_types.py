@@ -137,6 +137,7 @@ def test_flat_shaper_pipe_all_fields():
     pipe: FlatShaperPipe = {
         "uuid": "e93038e5-1234",
         "number": "10000",
+        "queue_size": None,
         "description": "Download pipe",
         "enabled": True,
         "bandwidth": 1776,
@@ -216,12 +217,12 @@ def test_flat_shaper_rule_fields():
 def test_audit_finding_fields():
     finding = AuditFinding(
         severity="error",
-        code="SCHEDULER_DRIFT",
-        message="Config FQ-CoDel but FIFO active.",
+        code="PIPE_NOT_IN_RUNTIME",
+        message="The pipe is not loaded.",
     )
     assert finding.severity == "error"
-    assert finding.code == "SCHEDULER_DRIFT"
-    assert finding.message == "Config FQ-CoDel but FIFO active."
+    assert finding.code == "PIPE_NOT_IN_RUNTIME"
+    assert finding.message == "The pipe is not loaded."
 
 
 def test_audit_finding_severities():
@@ -315,10 +316,6 @@ def test_audit_codes_are_strings():
         assert isinstance(val, str)
 
 
-def test_audit_codes_has_scheduler_drift():
-    assert "SCHEDULER_DRIFT" in AUDIT_CODES
-
-
 def test_audit_codes_has_ipv6_missing():
     assert "IPV6_MISSING" in AUDIT_CODES
 
@@ -377,7 +374,8 @@ def test_is_valid_scheduler_known():
 
 
 def test_is_valid_scheduler_unknown():
-    assert is_valid_scheduler("bogus") is False
+    for name in ("bogus", "drr", "wfq", "codel", "pie"):
+        assert is_valid_scheduler(name) is False
 
 
 def test_is_valid_scheduler_empty_string_allowed():

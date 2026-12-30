@@ -5,16 +5,19 @@ Pure functions — no I/O, no OPNsense API calls.
 
 from __future__ import annotations
 
+import ipaddress
 from typing import Any
 
-from opnsense_mcp.utils.shaper_interpret import (
-    fqcodel_statistics_layout_ok,
-    scheduler_matches,
+from opnsense_mcp.utils.shaper_cake import (
+    CAKE_NOT_INSTALLED,
+    CAKE_READ,
+    CakeView,
+    pipe_obstacles,
+    runtime_problems,
 )
 from opnsense_mcp.utils.shaper_types import (
     AUDIT_CODES,
     DEFAULT_WAN_INTERFACES,
-    TOOL_STATUS_CRITICAL,
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
     TOOL_STATUS_WARNING,
@@ -159,9 +162,6 @@ def _finding(
 
 
 def _aggregate_status(findings: list[AuditFinding]) -> str:
-    codes = {f.code for f in findings}
-    if "SCHEDULER_DRIFT" in codes:
-        return TOOL_STATUS_CRITICAL
     if any(f.severity == "error" for f in findings):
         return TOOL_STATUS_ERROR
     if any(f.severity == "warning" for f in findings):
@@ -218,10 +218,15 @@ def _check_scheduler_fqcodel(
     return findings
 
 
-def _check_scheduler_drift(
+def _check_runtime_pipes(
     pipes: list[FlatShaperPipe],
     statistics: dict[str, Any] | None,
 ) -> list[AuditFinding]:
+    """Enabled pipes that the running dummynet lacks.
+
+    The statistics cannot show which scheduler a pipe runs, so nothing here
+    compares schedulers; see ``shaper_interpret.label_schedulers``.
+    """
     if statistics is None:
         return []
     # A response with no items list is "could not tell", not "nothing is
@@ -237,80 +242,122 @@ def _check_scheduler_drift(
             )
         ]
     runtime_by_uuid = _runtime_pipes_by_uuid(statistics)
+    # Skipping these let enabled config with no dummynet pipe behind it audit
+    # as healthy while nothing was shaped.
+    return [
+        _finding(
+            "error",
+            "PIPE_NOT_IN_RUNTIME",
+            detail=pipe.get("description") or pipe["uuid"],
+        )
+        for pipe in pipes
+        if pipe.get("uuid")
+        and pipe["uuid"] not in runtime_by_uuid
+        and pipe.get("enabled", False)
+    ]
+
+
+# The audit code for each reason CAKE cannot work on a pipe.
+_OBSTACLE_CODES = {
+    "pipe_masked": "CAKE_PIPE_MASKED",
+    "rule_targets_pipe": "CAKE_RULE_BYPASS",
+}
+
+
+def _check_cake(cake: CakeView | None) -> list[AuditFinding]:
+    """Enabled CAKE entries that do nothing, and CAKE that could not be read."""
+    if cake is None or cake.availability == CAKE_NOT_INSTALLED:
+        return []
     findings: list[AuditFinding] = []
-    for pipe in pipes:
-        uuid = pipe.get("uuid", "")
-        if not uuid:
+    if cake.availability != CAKE_READ:
+        # A warning, as an audit with nothing above "info" reads as healthy.
+        findings.append(_finding("warning", "CAKE_UNCHECKED", detail=cake.reason))
+    if cake.state is None:
+        return findings
+    explained: set[str] = set()
+    for row in cake.state.enabled_entries():
+        pipe = cake.state.pipes.get(row.get("pipe", ""))
+        if pipe is None:
             continue
-        if uuid not in runtime_by_uuid:
-            # Skipping these let enabled config with no dummynet pipe behind
-            # it audit as healthy while nothing was shaped.
-            if pipe.get("enabled", False):
-                findings.append(
-                    _finding(
-                        "error",
-                        "PIPE_NOT_IN_RUNTIME",
-                        detail=pipe.get("description") or uuid,
-                    )
-                )
-            continue
-        config_sched = pipe.get("scheduler", "")
-        runtime_pipe = runtime_by_uuid[uuid]
-        runtime_sched = runtime_pipe.get("scheduler", {}).get("sched_type", "")
-        if config_sched and not scheduler_matches(config_sched, runtime_sched):
-            if fqcodel_statistics_layout_ok(runtime_pipe, config_sched):
-                continue
-            desc = pipe.get("description", uuid)
+        if not pipe.enabled:
+            explained.add(pipe.uuid)
             findings.append(
-                _finding(
-                    "error",
-                    "SCHEDULER_DRIFT",
-                    detail=(
-                        f"{desc}: config={config_sched!r}, runtime={runtime_sched!r}"
-                    ),
-                )
+                _finding("warning", "CAKE_PIPE_DISABLED", detail=pipe.description)
             )
+        for obstacle in pipe_obstacles(cake.state, pipe):
+            code = _OBSTACLE_CODES[obstacle.code]
+            if code == "CAKE_PIPE_MASKED":
+                explained.add(pipe.uuid)
+            findings.append(_finding("warning", code, detail=str(obstacle)))
+    if cake.status is None:
+        return findings
+    for problem in runtime_problems(cake.state, cake.status, set()):
+        # The mask or the disabled pipe is the reason, unless the plugin has
+        # another one that would remain.
+        if problem["pipe"] in explained and not cake.status.get("reason"):
+            continue
+        number = problem["pipe_number"]
+        findings.append(
+            _finding(
+                "warning",
+                "CAKE_NOT_LIVE",
+                detail=f"pipe {number or problem['pipe']}: {problem['problem']}",
+            )
+        )
     return findings
 
 
-def _wan_rules_for(
-    rules: list[FlatShaperRule],
-    *,
-    direction: str,
-    proto: str,
-    wan_interfaces: frozenset[str],
-) -> list[FlatShaperRule]:
-    matched: list[FlatShaperRule] = []
-    for rule in rules:
-        if not rule.get("enabled", True):
+def _ipv4_only_addresses(rule: FlatShaperRule) -> bool:
+    """Whether a source or destination keeps every IPv6 packet out."""
+    for value, negated in (
+        (rule.get("source"), rule.get("source_not")),
+        (rule.get("destination"), rule.get("destination_not")),
+    ):
+        if negated:
             continue
-        iface = (rule.get("interface") or "").lower()
-        if iface not in wan_interfaces:
+        try:
+            nets = [
+                ipaddress.ip_network(part.strip(), strict=False)
+                for part in str(value or "any").split(",")
+            ]
+        except ValueError:  # "any"
             continue
-        if (rule.get("direction") or "").lower() != direction:
-            continue
-        if (rule.get("proto") or "").lower() == proto:
-            matched.append(rule)
-    return matched
+        if all(net.version == 4 for net in nets):
+            return True
+    return False
 
 
 def _check_ipv6_missing(
     rules: list[FlatShaperRule],
     wan_interfaces: frozenset[str],
 ) -> AuditFinding | None:
+    """WAN directions where IPv4 is shaped and IPv6 is not.
+
+    ``ipfw.conf`` writes ``proto`` into the rule as it is, and in ipfw ``ip``
+    matches both families, ``ip4`` and ``ip6`` one each. A rule without a
+    direction gets no in/out keyword, so it matches both ways.
+    """
     gaps: list[str] = []
     for direction, label in (("in", "download/WAN in"), ("out", "upload/WAN out")):
-        has_v4 = bool(
-            _wan_rules_for(
-                rules, direction=direction, proto="ip", wan_interfaces=wan_interfaces
-            )
-        )
-        has_v6 = bool(
-            _wan_rules_for(
-                rules, direction=direction, proto="ip6", wan_interfaces=wan_interfaces
-            )
-        )
-        if has_v4 and not has_v6:
+        ipv4_targets: set[str] = set()
+        both_targets: set[str] = set()
+        has_ipv6 = False
+        for rule in rules:
+            if (
+                not rule.get("enabled", True)
+                or (rule.get("interface") or "").lower() not in wan_interfaces
+                or (rule.get("direction") or "").lower() not in (direction, "")
+            ):
+                continue
+            proto = (rule.get("proto") or "").lower()
+            target = rule.get("target_uuid", "")
+            if proto == "ip6":
+                has_ipv6 = True
+            elif proto == "ip4" or (proto == "ip" and _ipv4_only_addresses(rule)):
+                ipv4_targets.add(target)
+            elif proto == "ip":
+                both_targets.add(target)
+        if ipv4_targets - both_targets and not has_ipv6:
             gaps.append(label)
     if gaps:
         return _finding("warning", "IPV6_MISSING", detail="; ".join(gaps))
@@ -494,6 +541,7 @@ def run_audit(
     queues: list[FlatShaperQueue],
     rules: list[FlatShaperRule],
     statistics: dict[str, Any] | None = None,
+    cake: CakeView | None = None,
     wan_line_rate_mbit: float | None = None,
     isp_download_mbit: float | None = None,
     isp_upload_mbit: float | None = None,
@@ -516,8 +564,18 @@ def run_audit(
     if missing := _check_pipes_missing(download_pipe, upload_pipe):
         findings.append(missing)
 
-    findings.extend(_check_scheduler_fqcodel(download_pipe, upload_pipe))
-    findings.extend(_check_scheduler_drift(pipes, statistics))
+    # A pipe with an enabled entry runs CAKE. Its own scheduler and ECN are only
+    # the fallback, so they are not held against it.
+    state = cake.state if cake else None
+    entries = state.enabled_entries() if state else []
+    cake_pipes = {entry.get("pipe", "") for entry in entries}
+    own_scheduler = [
+        None if pipe and pipe.get("uuid") in cake_pipes else pipe
+        for pipe in (download_pipe, upload_pipe)
+    ]
+    findings.extend(_check_scheduler_fqcodel(*own_scheduler))
+    findings.extend(_check_runtime_pipes(pipes, statistics))
+    findings.extend(_check_cake(cake))
     if ipv6 := _check_ipv6_missing(rules, wan_ifaces):
         findings.append(ipv6)
     findings.extend(
@@ -529,7 +587,7 @@ def run_audit(
         )
     )
     findings.extend(_check_bw_line_rate(pipes, wan_line_rate_mbit))
-    findings.extend(_check_ecn_disabled(download_pipe, upload_pipe))
+    findings.extend(_check_ecn_disabled(*own_scheduler))
     findings.extend(_check_lan_shaping(rules, wan_ifaces))
     findings.extend(
         _check_queue_wrong_pipe(
@@ -541,7 +599,9 @@ def run_audit(
             upload_queue,
         )
     )
-    findings.extend(_check_rule_targets_pipe(rules, pipes, queues))
+    # Rules onto a CAKE pipe have their own finding, CAKE_RULE_BYPASS.
+    others = [p for p in pipes if p.get("uuid") not in cake_pipes]
+    findings.extend(_check_rule_targets_pipe(rules, others, queues))
 
     score = _compute_score(findings)
     status = _aggregate_status(findings)
@@ -630,14 +690,6 @@ def explain_shaper_config(
             paragraphs.append(
                 "An automated check found no significant problems with this setup."
             )
-        elif audit.status == TOOL_STATUS_CRITICAL:
-            drift = [f for f in audit.findings if f.code == "SCHEDULER_DRIFT"]
-            if drift:
-                paragraphs.append(
-                    "Important: the scheduler running on the firewall does not match "
-                    "what is saved in configuration. Shaping may not be working as "
-                    "intended until you apply changes or recreate the pipes."
-                )
         elif audit.findings:
             top = audit.findings[0]
             paragraphs.append(

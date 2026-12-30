@@ -60,8 +60,7 @@ async def test_toggle_pipe_flips_enabled(mock_client: MockOPNsenseClient) -> Non
         "POST",
         f"/trafficshaper/settings/toggle_pipe/{DOWNLOAD_PIPE}",
     )
-    assert result["status"] == "ok"
-    assert result.get("enabled") == "0"
+    assert result == {"result": "Disabled", "changed": True}
 
 
 @pytest.mark.asyncio
