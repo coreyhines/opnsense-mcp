@@ -10,6 +10,16 @@ from opnsense_mcp.tools.shaper_settings import (
     parse_shaper_search_options,
     search_shaper_pipes,
 )
+from opnsense_mcp.utils.shaper_fields import (
+    PIPE_FIELDS,
+    FieldRefusedError,
+    create_properties,
+    parse_create,
+    parse_update,
+    refuse_codel_with_pie,
+    refused_field_response,
+    update_properties,
+)
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
@@ -23,13 +33,11 @@ from opnsense_mcp.utils.shaper_serialize import (
     serialize_pipe_api_post,
 )
 from opnsense_mcp.utils.shaper_types import (
-    PIPE_SCHEDULERS,
     TOOL_STATUS_CONFIRMATION_REQUIRED,
     TOOL_STATUS_ERROR,
     TOOL_STATUS_SUCCESS,
     TOOL_STATUS_WARNING,
     FlatShaperPipe,
-    is_valid_scheduler,
     make_tool_response,
 )
 from opnsense_mcp.utils.shaper_write_helpers import (
@@ -64,27 +72,6 @@ def _failed_write_response(
         structured={"error": msg, "api_result": result, "applied": False},
         summary=f"**Error:** Failed to {action} — {msg}",
         snapshot_id=snapshot_id,
-    )
-
-
-_SCHEDULER_SCHEMA: dict[str, Any] = {
-    "type": "string",
-    "enum": sorted(PIPE_SCHEDULERS),
-    "description": "Blank is Weighted Fair Queueing; rr is Deficit Round Robin",
-}
-
-
-def _refused_scheduler_response(params: dict[str, Any]) -> dict[str, Any] | None:
-    """Return an error envelope when the caller names a scheduler that does not exist."""
-    scheduler = params.get("scheduler")
-    if scheduler is None or is_valid_scheduler(str(scheduler)):
-        return None
-    valid = ", ".join(name or "blank" for name in sorted(PIPE_SCHEDULERS))
-    msg = f"unknown scheduler {scheduler!r}; valid: {valid}"
-    return make_tool_response(
-        status=TOOL_STATUS_ERROR,
-        structured={"error": msg, "scheduler": scheduler, "applied": False},
-        summary=f"**Error:** {msg}.",
     )
 
 
@@ -308,35 +295,6 @@ class GetShaperPipeTool:
         )
 
 
-def _flat_pipe_from_params(params: dict[str, Any], *, uuid: str = "") -> FlatShaperPipe:
-    """Build a flat pipe record from MCP tool parameters."""
-    # Blank is a scheduler of its own, so only an omitted one takes the default.
-    scheduler = params.get("scheduler")
-    flat: FlatShaperPipe = {
-        "description": str(params.get("description") or ""),
-        "enabled": bool(params.get("enabled", True)),
-        "bandwidth": int(params.get("bandwidth") or 0),
-        "bandwidth_metric": str(params.get("bandwidth_metric") or "Mbit"),
-        "scheduler": "fq_codel" if scheduler is None else str(scheduler),
-        "mask": str(params.get("mask") or "none"),
-        "codel_enable": bool(params.get("codel_enable", False)),
-        "codel_ecn_enable": bool(params.get("codel_ecn_enable", True)),
-        "pie_enable": bool(params.get("pie_enable", False)),
-    }
-    if uuid:
-        flat["uuid"] = uuid
-    for key in (
-        "codel_target_ms",
-        "codel_interval_ms",
-        "fqcodel_quantum",
-        "fqcodel_limit",
-        "fqcodel_flows",
-    ):
-        if params.get(key) is not None:
-            flat[key] = params[key]  # type: ignore[literal-required]
-    return flat
-
-
 class AddShaperPipeTool:
     """Create a traffic shaper pipe."""
 
@@ -345,11 +303,7 @@ class AddShaperPipeTool:
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "description": {"type": "string"},
-            "bandwidth": {"type": "integer"},
-            "bandwidth_metric": {"type": "string", "default": "Mbit"},
-            "scheduler": {**_SCHEDULER_SCHEMA, "default": "fq_codel"},
-            "enabled": {"type": "boolean", "default": True},
+            **create_properties(PIPE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -368,11 +322,11 @@ class AddShaperPipeTool:
                 structured={"error": "No client available"},
                 summary="**Error:** No OPNsense client configured.",
             )
-        refused = _refused_scheduler_response(params)
-        if refused is not None:
-            return refused
+        try:
+            flat: FlatShaperPipe = parse_create(PIPE_FIELDS, params)  # type: ignore[assignment]
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         apply = bool(params.get("apply", True))
-        flat = _flat_pipe_from_params(params)
         hints = collect_pipe_bandwidth_hints(flat, params)
         if has_bandwidth_guardrail_error(hints):
             return make_tool_response(
@@ -427,11 +381,7 @@ class SetShaperPipeTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
-            "description": {"type": "string"},
-            "bandwidth": {"type": "integer"},
-            "bandwidth_metric": {"type": "string"},
-            "scheduler": _SCHEDULER_SCHEMA,
-            "enabled": {"type": "boolean"},
+            **update_properties(PIPE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -457,9 +407,10 @@ class SetShaperPipeTool:
                 structured={"error": "uuid required"},
                 summary="**Error:** `uuid` is required.",
             )
-        refused = _refused_scheduler_response(params)
-        if refused is not None:
-            return refused
+        try:
+            changes = parse_update(PIPE_FIELDS, params)
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         apply = bool(params.get("apply", True))
         try:
             existing_resp = await self.client._make_request(
@@ -468,20 +419,8 @@ class SetShaperPipeTool:
             )
             existing_gui = existing_resp.get("pipe") or {}
             existing_flat = normalize_pipe({**existing_gui, "uuid": uuid})
-            proposed = dict(existing_flat)
-            for key in (
-                "description",
-                "bandwidth",
-                "bandwidth_metric",
-                "scheduler",
-                "enabled",
-                "mask",
-                "codel_enable",
-                "codel_ecn_enable",
-                "pie_enable",
-            ):
-                if key in params and params[key] is not None:
-                    proposed[key] = params[key]  # type: ignore[index]
+            proposed = {**existing_flat, **changes}
+            refuse_codel_with_pie(proposed)
             hints = collect_pipe_bandwidth_hints(proposed, params)
             if has_bandwidth_guardrail_error(hints):
                 return make_tool_response(
@@ -513,6 +452,8 @@ class SetShaperPipeTool:
             )
             if rejected is not None:
                 return rejected
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         except Exception as exc:
             logger.exception("Failed to set shaper pipe")
             return make_tool_response(

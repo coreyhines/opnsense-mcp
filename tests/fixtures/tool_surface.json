@@ -8,25 +8,94 @@
           "type": "boolean"
         },
         "bandwidth": {
+          "description": "Rate, in bandwidth_metric units (1 or more)",
           "type": "integer"
         },
         "bandwidth_metric": {
           "default": "Mbit",
+          "description": "Unit of bandwidth, per second",
+          "enum": [
+            "bit",
+            "Kbit",
+            "Mbit",
+            "Gbit"
+          ],
           "type": "string"
+        },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
         },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "codel_ecn_enable": {
+          "default": true,
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "default": false,
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
+        "delay_ms": {
+          "description": "Added propagation delay in ms (1-3000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the pipe",
           "type": "string"
         },
         "enabled": {
           "default": true,
+          "description": "Whether the record is active",
           "type": "boolean"
+        },
+        "fqcodel_flows": {
+          "description": "FQ-CoDel number of flow queues (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_limit": {
+          "description": "FQ-CoDel queue limit in packets (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_quantum": {
+          "description": "FQ-CoDel quantum in bytes (1-65535)",
+          "type": "integer"
+        },
+        "mask": {
+          "default": "none",
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
+          "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
+        },
+        "pie_enable": {
+          "default": false,
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
+        "queue_size": {
+          "description": "Queue length in slots (2-100)",
+          "type": "integer"
         },
         "scheduler": {
           "default": "fq_codel",
@@ -57,21 +126,68 @@
           "default": true,
           "type": "boolean"
         },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
+        },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "codel_ecn_enable": {
+          "default": false,
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "default": false,
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the queue",
+          "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Whether the record is active",
+          "type": "boolean"
+        },
+        "mask": {
+          "default": "none",
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
           "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
+        "pie_enable": {
+          "default": false,
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
         "pipe_uuid": {
+          "description": "Pipe the queue feeds",
           "type": "string"
         },
         "weight": {
           "default": 100,
+          "description": "Share of the pipe against its other queues (1-100)",
           "type": "integer"
         }
       },
@@ -95,25 +211,100 @@
           "type": "boolean"
         },
         "description": {
+          "default": "",
+          "description": "Name of the rule",
+          "type": "string"
+        },
+        "destination": {
+          "default": "any",
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "destination_not": {
+          "default": false,
+          "description": "Match every destination except the given one",
+          "type": "boolean"
+        },
+        "destination_port": {
+          "default": "any",
+          "description": "Destination port (any, 1-65535, a range such as 1024-65535, or a service name)",
           "type": "string"
         },
         "direction": {
+          "default": "in",
+          "description": "Blank matches both directions",
+          "enum": [
+            "",
+            "in",
+            "out"
+          ],
           "type": "string"
         },
-        "interface": {
+        "dscp": {
+          "description": "Comma-separated DSCP classes to match (be, ef, af11, af12, af13, af21, af22, af23, af31, af32, af33, af41, af42, af43, cs1, cs2, cs3, cs4, cs5, cs6, cs7 or blank)",
           "type": "string"
+        },
+        "enabled": {
+          "default": true,
+          "description": "Whether the record is active",
+          "type": "boolean"
+        },
+        "interface": {
+          "description": "Interface name, e.g. wan",
+          "type": "string"
+        },
+        "interface2": {
+          "description": "Second interface the packet must pass",
+          "type": "string"
+        },
+        "iplen": {
+          "description": "Largest packet length to match, in bytes (2-65535)",
+          "type": "integer"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
         "proto": {
+          "default": "ip",
+          "description": "Protocol; tcp_ack is ACK packets only, tcp_ack_not all others",
+          "enum": [
+            "ip",
+            "ip4",
+            "ip6",
+            "udp",
+            "tcp",
+            "tcp_ack",
+            "tcp_ack_not",
+            "icmp",
+            "ipv6-icmp",
+            "igmp",
+            "esp",
+            "ah",
+            "gre"
+          ],
           "type": "string"
         },
         "sequence": {
-          "description": "Rule order; auto-assigned when omitted",
+          "description": "Rule order; auto-assigned when omitted on create (1-1000000)",
           "type": "integer"
         },
+        "source": {
+          "default": "any",
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "source_not": {
+          "default": false,
+          "description": "Match every source except the given one",
+          "type": "boolean"
+        },
+        "source_port": {
+          "default": "any",
+          "description": "Source port (any, 1-65535, a range such as 1024-65535, or a service name)",
+          "type": "string"
+        },
         "target_uuid": {
+          "description": "Pipe or queue the rule sends to",
           "type": "string"
         }
       },
@@ -3113,23 +3304,95 @@
           "type": "boolean"
         },
         "bandwidth": {
+          "description": "Rate, in bandwidth_metric units (1 or more)",
           "type": "integer"
         },
         "bandwidth_metric": {
+          "description": "Unit of bandwidth, per second",
+          "enum": [
+            "bit",
+            "Kbit",
+            "Mbit",
+            "Gbit"
+          ],
           "type": "string"
+        },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
         },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "clear": {
+          "description": "Names of optional fields to reset to their default (blank)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "codel_ecn_enable": {
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
+        "delay_ms": {
+          "description": "Added propagation delay in ms (1-3000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the pipe",
           "type": "string"
         },
         "enabled": {
+          "description": "Whether the record is active",
           "type": "boolean"
+        },
+        "fqcodel_flows": {
+          "description": "FQ-CoDel number of flow queues (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_limit": {
+          "description": "FQ-CoDel queue limit in packets (1-65535)",
+          "type": "integer"
+        },
+        "fqcodel_quantum": {
+          "description": "FQ-CoDel quantum in bytes (1-65535)",
+          "type": "integer"
+        },
+        "mask": {
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
+          "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
+        },
+        "pie_enable": {
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
+        "queue_size": {
+          "description": "Queue length in slots (2-100)",
+          "type": "integer"
         },
         "scheduler": {
           "description": "Blank is Weighted Fair Queueing; rr is Deficit Round Robin",
@@ -3161,26 +3424,72 @@
           "default": true,
           "type": "boolean"
         },
+        "buckets": {
+          "description": "Hash table size for masked flows (1-65535)",
+          "type": "integer"
+        },
         "capture_snapshot": {
           "default": true,
           "type": "boolean"
         },
+        "clear": {
+          "description": "Names of optional fields to reset to their default (blank)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
+        "codel_ecn_enable": {
+          "description": "Mark packets with ECN instead of dropping them",
+          "type": "boolean"
+        },
+        "codel_enable": {
+          "description": "CoDel; cannot be combined with pie_enable",
+          "type": "boolean"
+        },
+        "codel_interval_ms": {
+          "description": "CoDel interval in ms (1-10000)",
+          "type": "integer"
+        },
+        "codel_target_ms": {
+          "description": "CoDel target delay in ms (1-10000)",
+          "type": "integer"
+        },
         "description": {
+          "description": "Name of the queue",
           "type": "string"
         },
         "enabled": {
+          "description": "Whether the record is active",
           "type": "boolean"
+        },
+        "mask": {
+          "description": "Give each source or destination address its own flow",
+          "enum": [
+            "none",
+            "src-ip",
+            "dst-ip",
+            "src-ip6",
+            "dst-ip6"
+          ],
+          "type": "string"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
+        "pie_enable": {
+          "description": "PIE; cannot be combined with codel_enable",
+          "type": "boolean"
+        },
         "pipe_uuid": {
+          "description": "Pipe the queue feeds",
           "type": "string"
         },
         "uuid": {
           "type": "string"
         },
         "weight": {
+          "description": "Share of the pipe against its other queues (1-100)",
           "type": "integer"
         }
       },
@@ -3202,25 +3511,98 @@
           "default": true,
           "type": "boolean"
         },
+        "clear": {
+          "description": "Names of optional fields to reset to their default (blank)",
+          "items": {
+            "type": "string"
+          },
+          "type": "array"
+        },
         "description": {
+          "description": "Name of the rule",
+          "type": "string"
+        },
+        "destination": {
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "destination_not": {
+          "description": "Match every destination except the given one",
+          "type": "boolean"
+        },
+        "destination_port": {
+          "description": "Destination port (any, 1-65535, a range such as 1024-65535, or a service name)",
           "type": "string"
         },
         "direction": {
+          "description": "Blank matches both directions",
+          "enum": [
+            "",
+            "in",
+            "out"
+          ],
+          "type": "string"
+        },
+        "dscp": {
+          "description": "Comma-separated DSCP classes to match (be, ef, af11, af12, af13, af21, af22, af23, af31, af32, af33, af41, af42, af43, cs1, cs2, cs3, cs4, cs5, cs6, cs7 or blank)",
           "type": "string"
         },
         "enabled": {
+          "description": "Whether the record is active",
           "type": "boolean"
         },
         "interface": {
+          "description": "Interface name, e.g. wan",
           "type": "string"
+        },
+        "interface2": {
+          "description": "Second interface the packet must pass",
+          "type": "string"
+        },
+        "iplen": {
+          "description": "Largest packet length to match, in bytes (2-65535)",
+          "type": "integer"
         },
         "mutation_snapshot_id": {
           "type": "string"
         },
         "proto": {
+          "description": "Protocol; tcp_ack is ACK packets only, tcp_ack_not all others",
+          "enum": [
+            "ip",
+            "ip4",
+            "ip6",
+            "udp",
+            "tcp",
+            "tcp_ack",
+            "tcp_ack_not",
+            "icmp",
+            "ipv6-icmp",
+            "igmp",
+            "esp",
+            "ah",
+            "gre"
+          ],
+          "type": "string"
+        },
+        "sequence": {
+          "description": "Rule order; auto-assigned when omitted on create (1-1000000)",
+          "type": "integer"
+        },
+        "source": {
+          "description": "any, or comma-separated addresses and networks",
+          "type": "string"
+        },
+        "source_not": {
+          "description": "Match every source except the given one",
+          "type": "boolean"
+        },
+        "source_port": {
+          "description": "Source port (any, 1-65535, a range such as 1024-65535, or a service name)",
           "type": "string"
         },
         "target_uuid": {
+          "description": "Pipe or queue the rule sends to",
           "type": "string"
         },
         "uuid": {

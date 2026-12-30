@@ -10,6 +10,15 @@ from opnsense_mcp.tools.shaper_settings import (
     parse_shaper_search_options,
     search_shaper_rules,
 )
+from opnsense_mcp.utils.shaper_fields import (
+    RULE_FIELDS,
+    FieldRefusedError,
+    create_properties,
+    parse_create,
+    parse_update,
+    refused_field_response,
+    update_properties,
+)
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
@@ -302,39 +311,13 @@ class GetShaperRuleTool:
         )
 
 
-def _flat_rule_from_params(params: dict[str, Any], *, uuid: str = "") -> FlatShaperRule:
-    flat: FlatShaperRule = {
-        "description": str(params.get("description") or ""),
-        "enabled": bool(params.get("enabled", True)),
-        "interface": str(params.get("interface") or "wan"),
-        "interface2": str(params.get("interface2") or ""),
-        "direction": str(params.get("direction") or "in"),
-        "proto": str(params.get("proto") or "ip"),
-        "source": str(params.get("source") or "any"),
-        "destination": str(params.get("destination") or "any"),
-        "target_uuid": str(params.get("target_uuid") or ""),
-        "sequence": int(params.get("sequence") or 0),
-    }
-    if uuid:
-        flat["uuid"] = uuid
-    return flat
-
-
 class AddShaperRuleTool:
     name = "add_shaper_rule"
     description = "Create a traffic shaper rule"
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "description": {"type": "string"},
-            "interface": {"type": "string"},
-            "direction": {"type": "string"},
-            "proto": {"type": "string"},
-            "target_uuid": {"type": "string"},
-            "sequence": {
-                "type": "integer",
-                "description": "Rule order; auto-assigned when omitted",
-            },
+            **create_properties(RULE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -353,14 +336,11 @@ class AddShaperRuleTool:
                 structured={"error": "No client available"},
                 summary="**Error:** No OPNsense client configured.",
             )
-        flat = _flat_rule_from_params(params)
-        target_uuid = flat.get("target_uuid", "")
-        if not target_uuid:
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": "target_uuid required"},
-                summary="**Error:** `target_uuid` is required.",
-            )
+        try:
+            flat: FlatShaperRule = parse_create(RULE_FIELDS, params)  # type: ignore[assignment]
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
+        target_uuid = flat["target_uuid"]
         hints: list[str] = []
         lan_warn = warn_lan_interface(flat.get("interface", ""))
         if lan_warn:
@@ -421,12 +401,7 @@ class SetShaperRuleTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
-            "description": {"type": "string"},
-            "interface": {"type": "string"},
-            "direction": {"type": "string"},
-            "proto": {"type": "string"},
-            "target_uuid": {"type": "string"},
-            "enabled": {"type": "boolean"},
+            **update_properties(RULE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -447,6 +422,10 @@ class SetShaperRuleTool:
                 structured={"error": "client and uuid required"},
                 summary="**Error:** Client and `uuid` required.",
             )
+        try:
+            changes = parse_update(RULE_FIELDS, params)
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         hints: list[str] = []
         try:
             gui_resp = await self.client._make_request(
@@ -454,17 +433,7 @@ class SetShaperRuleTool:
             )
             existing_gui = gui_resp.get("rule") or {}
             existing = normalize_rule({**existing_gui, "uuid": uuid})
-            proposed = dict(existing)
-            for key in (
-                "description",
-                "interface",
-                "direction",
-                "proto",
-                "target_uuid",
-                "enabled",
-            ):
-                if params.get(key) is not None:
-                    proposed[key] = params[key]  # type: ignore[index]
+            proposed = {**existing, **changes}
             lan_warn = warn_lan_interface(str(proposed.get("interface") or ""))
             if lan_warn:
                 hints.append(lan_warn)

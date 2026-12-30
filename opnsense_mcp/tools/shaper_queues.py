@@ -11,6 +11,16 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_pipes,
     search_shaper_queues,
 )
+from opnsense_mcp.utils.shaper_fields import (
+    QUEUE_FIELDS,
+    FieldRefusedError,
+    create_properties,
+    parse_create,
+    parse_update,
+    refuse_codel_with_pie,
+    refused_field_response,
+    update_properties,
+)
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
@@ -282,33 +292,13 @@ class GetShaperQueueTool:
         )
 
 
-def _flat_queue_from_params(
-    params: dict[str, Any], *, uuid: str = ""
-) -> FlatShaperQueue:
-    flat: FlatShaperQueue = {
-        "description": str(params.get("description") or ""),
-        "enabled": bool(params.get("enabled", True)),
-        "pipe_uuid": str(params.get("pipe_uuid") or ""),
-        "weight": int(params.get("weight") or 100),
-        "mask": str(params.get("mask") or "none"),
-        "codel_enable": bool(params.get("codel_enable", False)),
-        "codel_ecn_enable": bool(params.get("codel_ecn_enable", False)),
-        "pie_enable": bool(params.get("pie_enable", False)),
-    }
-    if uuid:
-        flat["uuid"] = uuid
-    return flat
-
-
 class AddShaperQueueTool:
     name = "add_shaper_queue"
     description = "Create a traffic shaper queue"
     input_schema: dict[str, Any] = {
         "type": "object",
         "properties": {
-            "description": {"type": "string"},
-            "pipe_uuid": {"type": "string"},
-            "weight": {"type": "integer", "default": 100},
+            **create_properties(QUEUE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -328,14 +318,11 @@ class AddShaperQueueTool:
                 summary="**Error:** No client.",
             )
         apply = bool(params.get("apply", True))
-        flat = _flat_queue_from_params(params)
-        pipe_uuid = flat.get("pipe_uuid", "")
-        if not pipe_uuid:
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={"error": "pipe_uuid required"},
-                summary="**Error:** `pipe_uuid` is required.",
-            )
+        try:
+            flat: FlatShaperQueue = parse_create(QUEUE_FIELDS, params)  # type: ignore[assignment]
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
+        pipe_uuid = flat["pipe_uuid"]
         try:
             pipe_rows, _, _ = await load_pipe_queue_rule_rows(self.client)
             pmap = pipe_description_map(pipe_rows)
@@ -384,10 +371,7 @@ class SetShaperQueueTool:
         "type": "object",
         "properties": {
             "uuid": {"type": "string"},
-            "description": {"type": "string"},
-            "pipe_uuid": {"type": "string"},
-            "weight": {"type": "integer"},
-            "enabled": {"type": "boolean"},
+            **update_properties(QUEUE_FIELDS),
             "apply": {"type": "boolean", "default": True},
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
@@ -409,15 +393,17 @@ class SetShaperQueueTool:
                 summary="**Error:** uuid required.",
             )
         try:
+            changes = parse_update(QUEUE_FIELDS, params)
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
+        try:
             gui_resp = await self.client._make_request(
                 "GET", f"/trafficshaper/settings/get_queue/{uuid}"
             )
             existing_gui = gui_resp.get("queue") or {}
             existing = normalize_queue({**existing_gui, "uuid": uuid})
-            proposed = dict(existing)
-            for key in ("description", "pipe_uuid", "weight", "enabled"):
-                if params.get(key) is not None:
-                    proposed[key] = params[key]  # type: ignore[index]
+            proposed = {**existing, **changes}
+            refuse_codel_with_pie(proposed)
             if detect_idempotent_set(existing, proposed):
                 return make_tool_response(
                     status=TOOL_STATUS_WARNING,
@@ -453,6 +439,8 @@ class SetShaperQueueTool:
             )
             if rejected is not None:
                 return rejected
+        except FieldRefusedError as exc:
+            return refused_field_response(exc)
         except Exception as exc:
             logger.exception("Failed to set shaper queue")
             return make_tool_response(

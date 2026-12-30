@@ -479,8 +479,36 @@ Destructive deletes require a **confirm** token from the first call.
 | `add_shaper_queue` / `set_shaper_queue` / `toggle_shaper_queue` / `delete_shaper_queue` | Queue CRUD |
 | `add_shaper_rule` / `set_shaper_rule` / `toggle_shaper_rule` / `delete_shaper_rule` | Rule CRUD |
 | `apply_shaper` | Explicit `service/reconfigure` |
+| `flushreload_shaper` | Flush all ipfw rules and reload the shaper as last applied; interrupts shaping briefly, needs a **confirm** token |
 | `restore_shaper_snapshot` | Roll back to a captured snapshot; optional `remove_orphans=true` deletes objects not in the snapshot |
 | `apply_shaper_preset` | `bufferbloat_wan` — FQ-CoDel pipes at **85% rounded** ISP rates (`rate_policy: 85pct_round`) |
+
+#### Fields
+
+Create and update take these fields, and reads report them under the same names.
+Values outside the model's ranges and option lists are refused before any
+request, and the refusal names what is valid.
+
+| Resource | Required by OPNsense | Optional |
+|----------|----------------------|----------|
+| Pipe | description, enabled, bandwidth, bandwidth_metric, mask, codel_enable, codel_ecn_enable, pie_enable | queue_size, buckets, scheduler, codel_target_ms, codel_interval_ms, fqcodel_quantum, fqcodel_limit, fqcodel_flows, delay_ms |
+| Queue | description, enabled, pipe_uuid, weight, mask, codel_enable, codel_ecn_enable, pie_enable | buckets, codel_target_ms, codel_interval_ms |
+| Rule | enabled, sequence, interface, proto, source, source_not, source_port, destination, destination_not, destination_port, target_uuid | description, interface2, iplen, dscp, direction |
+
+An update leaves every field it does not name unchanged. To reset optional
+fields to their default, name them in `clear`, for example
+`clear=["queue_size", "delay_ms"]`. Required fields cannot be cleared; set them
+to a value such as mask none or source any. CoDel and PIE cannot both be on,
+counting what is already stored.
+
+OPNsense judges addresses, service names and interface names when it saves.
+
+#### Fields that cannot be written
+
+| Model field | Resource | Reason |
+|-------------|----------|--------|
+| number | pipe, queue | Assigned by OPNsense when the record is created |
+| origin | pipe, queue, rule | Set by OPNsense to mark which component owns the record |
 
 Typical agent flows:
 
