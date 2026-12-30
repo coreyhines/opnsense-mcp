@@ -19,9 +19,6 @@ from opnsense_mcp.utils.shaper_normalize import (
     normalize_rule,
 )
 from opnsense_mcp.utils.shaper_serialize import (
-    merge_flat_into_pipe_api_post,
-    merge_flat_into_queue_api_post,
-    merge_flat_into_rule_api_post,
     serialize_pipe_api_post,
     serialize_queue_api_post,
     serialize_rule_api_post,
@@ -205,7 +202,9 @@ async def apply_snapshot_restore(
 ) -> tuple[list[dict[str, Any]], int]:
     """Replay *snapshot* and return ``(results, resource_updates)``.
 
-    A snapshot row still present live is replayed through ``set_*``. A row
+    A snapshot row still present live is replayed through ``set_*``, with every
+    field the flat view holds and without comparing first: ``get_*`` can hide a
+    stored value, which would make a needed write look unnecessary. A row
     absent live (deleted since the snapshot) is recreated through ``add_*``,
     in dependency order pipes, queues, rules. OPNsense assigns the recreated
     object a new uuid, so queue ``pipe`` and rule ``target`` references to
@@ -246,10 +245,7 @@ async def apply_snapshot_restore(
             continue
         flat = normalize_pipe({**row, "uuid": uid})
         if uid in live_ids["pipe"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_pipe/{uid}"
-            )
-            payload = merge_flat_into_pipe_api_post(gui_resp.get("pipe") or {}, flat)
+            payload = serialize_pipe_api_post(flat)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_pipe/{uid}",
@@ -284,12 +280,7 @@ async def apply_snapshot_restore(
         pipe_ref = flat.get("pipe_uuid", "")
         flat["pipe_uuid"] = uuid_map.get(pipe_ref, pipe_ref)
         if uid in live_ids["queue"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_queue/{uid}"
-            )
-            payload = merge_flat_into_queue_api_post(
-                gui_resp.get("queue") or {}, flat, pmap
-            )
+            payload = serialize_queue_api_post(flat, pmap)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_queue/{uid}",
@@ -323,12 +314,7 @@ async def apply_snapshot_restore(
         target_ref = flat.get("target_uuid", "")
         flat["target_uuid"] = uuid_map.get(target_ref, target_ref)
         if uid in live_ids["rule"]:
-            gui_resp = await client._make_request(
-                "GET", f"/trafficshaper/settings/get_rule/{uid}"
-            )
-            payload = merge_flat_into_rule_api_post(
-                gui_resp.get("rule") or {}, flat, tmap
-            )
+            payload = serialize_rule_api_post(flat, tmap)
             resp = await client._make_request(
                 "POST",
                 f"/trafficshaper/settings/set_rule/{uid}",

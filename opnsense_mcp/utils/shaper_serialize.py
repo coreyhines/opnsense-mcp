@@ -6,9 +6,9 @@ fields are objects ``{option: {"selected": 0|1, "value": "label"}}`` and
 booleans/ints are strings (``"1"``/``"0"``, ``""`` for empty optionals).
 
 When a *template* (a fetched ``get_*`` subtree or a ``settings/get`` entry) is
-provided, every field the flat record does not change keeps the template's
-value. A changed enum field reuses the template's option set (with its
-human-readable ``value`` labels) with the ``selected`` flag flipped.
+provided, only the fields the flat record changes are in the result. A changed
+enum field reuses the template's option set (with its human-readable ``value``
+labels) with the ``selected`` flag flipped.
 
 No I/O; no OPNsense API calls.
 """
@@ -134,6 +134,11 @@ def _bool_str(val: Any) -> str:
     return "1" if val else "0"
 
 
+def same_flat_value(a: Any, b: Any) -> bool:
+    """True when two flat values are the same on the wire (``None`` is blank)."""
+    return str("" if a is None else a) == str("" if b is None else b)
+
+
 def _int_or_empty(val: int | None) -> str:
     """Encode an optional int: ``None`` -> ``""`` (OPNsense default), else str."""
     if val is None or val == "":
@@ -206,30 +211,24 @@ def _optional_enum_field(
     return ""
 
 
-def _keep_unchanged(
+def _changed_only(
     payload: dict[str, Any],
-    template: dict[str, Any],
     flat: Mapping[str, Any],
     stored: Mapping[str, Any],
     wire_names: dict[str, str],
 ) -> dict[str, Any]:
-    """Put back the *template* value of every field *flat* does not change.
+    """Keep the *payload* fields whose value in *flat* differs from *stored*.
 
-    *stored* is *template* in flat form. The flat view is narrower than the
-    model, so writing an untouched field back through it can lose part of the
-    value; the fetched value cannot. A field missing from the template and
-    unchanged is not posted at all.
+    ``set_*`` writes only the keys it is sent, so leaving a field out is the
+    one safe way to keep it. Posting it back as fetched is not: ``get_*`` lists
+    only the options that are valid now, and a stored interface that has since
+    been disabled comes back with nothing selected.
     """
-    for flat_name, wire_name in wire_names.items():
-        old = stored.get(flat_name)
-        new = flat.get(flat_name, old)
-        if str("" if new is None else new) != str("" if old is None else old):
-            continue
-        if wire_name in template:
-            payload[wire_name] = template[wire_name]
-        else:
-            payload.pop(wire_name, None)
-    return payload
+    return {
+        wire_name: payload[wire_name]
+        for name, wire_name in wire_names.items()
+        if name in flat and not same_flat_value(flat[name], stored.get(name))
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -244,10 +243,10 @@ def serialize_pipe(
 
     Bandwidth/weight/enabled and optional ints are encoded as strings; enum
     fields (bandwidth metric, mask, scheduler) become GUI enum dicts. When
-    *template* is given, unmapped keys are preserved.
+    *template* is given, only fields that differ from it are returned.
     """
     template = template or {}
-    payload: dict[str, Any] = dict(template)
+    payload: dict[str, Any] = {}
 
     payload["uuid"] = flat.get("uuid", "")
     payload["enabled"] = _bool_str(flat.get("enabled", False))
@@ -278,9 +277,7 @@ def serialize_pipe(
     payload["pie_enable"] = _bool_str(flat.get("pie_enable", False))
     if not template:
         return payload
-    return _keep_unchanged(
-        payload, template, flat, normalize_pipe(template), PIPE_WIRE_NAMES
-    )
+    return _changed_only(payload, flat, normalize_pipe(template), PIPE_WIRE_NAMES)
 
 
 def merge_flat_into_pipe(
@@ -307,7 +304,7 @@ def serialize_queue(
     supplies them.
     """
     template = template or {}
-    payload: dict[str, Any] = dict(template)
+    payload: dict[str, Any] = {}
 
     payload["uuid"] = flat.get("uuid", "")
     payload["enabled"] = _bool_str(flat.get("enabled", False))
@@ -326,9 +323,7 @@ def serialize_queue(
     payload["pie_enable"] = _bool_str(flat.get("pie_enable", False))
     if not template:
         return payload
-    return _keep_unchanged(
-        payload, template, flat, normalize_queue(template), QUEUE_WIRE_NAMES
-    )
+    return _changed_only(payload, flat, normalize_queue(template), QUEUE_WIRE_NAMES)
 
 
 def merge_flat_into_queue(
@@ -359,7 +354,7 @@ def serialize_rule(
     several values and are posted comma-joined.
     """
     template = template or {}
-    payload: dict[str, Any] = dict(template)
+    payload: dict[str, Any] = {}
 
     payload["uuid"] = flat.get("uuid", "")
     payload["enabled"] = _bool_str(flat.get("enabled", False))
@@ -388,9 +383,7 @@ def serialize_rule(
     )
     if not template:
         return payload
-    return _keep_unchanged(
-        payload, template, flat, normalize_rule(template), RULE_WIRE_NAMES
-    )
+    return _changed_only(payload, flat, normalize_rule(template), RULE_WIRE_NAMES)
 
 
 def merge_flat_into_rule(
@@ -421,9 +414,6 @@ def flatten_gui_post_body(gui_body: dict[str, Any]) -> dict[str, Any]:
             and all(isinstance(v, dict) and "selected" in v for v in value.values())
         ):
             flattened[key] = selected_values(value)
-        elif value in ({}, []):
-            # A selection map with no options, which PHP renders as ``[]``.
-            flattened[key] = ""
         else:
             flattened[key] = value
     return flattened

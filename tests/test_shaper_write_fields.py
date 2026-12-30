@@ -155,13 +155,17 @@ class FakeFirewall:
         self.nodes = {kind: {UUIDS[kind]: dict(STORED[kind])} for kind in STORED}
         self.writes: list[tuple[str, dict[str, Any]]] = []
         self.reconfigures = 0
+        self.disabled: set[str] = set()
 
     def _options(self, kind: str, field: str) -> tuple[str, ...] | None:
         if (kind, field) == ("queue", "pipe"):
             return tuple(self.nodes["pipe"])
         if (kind, field) == ("rule", "target"):
             return (*self.nodes["pipe"], *self.nodes["queue"])
-        return OPTIONS.get((kind, field))
+        options = OPTIONS.get((kind, field))
+        if options is not None and field.startswith("interface"):
+            return tuple(key for key in options if key not in self.disabled)
+        return options
 
     def _get(self, kind: str, uuid: str) -> dict[str, Any]:
         """``getNodes()``: option and list fields as selection maps."""
@@ -395,28 +399,47 @@ async def test_update_changes_only_what_was_asked(
     resp = await tool(firewall).execute({"uuid": UUIDS[kind], "apply": False, **change})
     assert resp["status"] == "success", resp
     assert firewall.nodes[kind][UUIDS[kind]] == STORED[kind] | wire
+    assert firewall.writes[0][1] == {kind: wire}
 
 
-@pytest.mark.parametrize("empty", [{}, []])
-def test_a_selection_without_options_is_posted_blank(empty: Any) -> None:
-    post = flatten_gui_post_body({"interface2": empty, "sequence": "3"})
-    assert post == {"interface2": "", "sequence": "3"}
+@pytest.mark.asyncio
+async def test_update_does_not_clear_a_value_get_cannot_show(
+    firewall: FakeFirewall,
+) -> None:
+    """``get_rule`` offers enabled interfaces only, so a stored ``interface2``
+    that was disabled since reads as unset. OPNsense validates the whole rule
+    and refuses the update; posting the field back "as fetched" erased it."""
+    firewall.disabled = {"lan"}
+    resp = await SetShaperRuleTool(firewall).execute(
+        {"uuid": RULE, "description": "new", "apply": False}
+    )
+    assert firewall.writes[0][1] == {"rule": {"description": "new"}}
+    assert resp["status"] == "error"
+    assert firewall.nodes["rule"][RULE] == STORED["rule"]
 
 
-def test_an_unchanged_field_goes_back_as_fetched() -> None:
-    """Even one the flat view cannot hold: it reads ``interface`` as one value."""
-    fetched = {
-        "description": "old",
-        "interface": {
-            "lan": {"value": "LAN", "selected": 1},
-            "wan": {"value": "WAN", "selected": 1},
-        },
-    }
-    flat = normalize_rule(fetched) | {"description": "new"}
-    post = merge_flat_into_rule_api_post(fetched, flat)["rule"]
-    assert post["description"] == "new"
-    assert post["interface"] == "lan,wan"
-    assert "src_port" not in post
+@pytest.mark.asyncio
+async def test_restore_clears_a_value_get_cannot_show(firewall: FakeFirewall) -> None:
+    """The live rule reads as already blank, yet it is not."""
+    firewall.nodes["rule"][RULE]["interface2"] = ""
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"][RULE]["interface2"] = "lan"
+    firewall.disabled = {"lan"}
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "apply": False}
+    )
+    assert resp["status"] == "success", resp
+    assert firewall.nodes["rule"][RULE] == STORED["rule"] | {"interface2": ""}
+
+
+@pytest.mark.asyncio
+async def test_a_number_sent_as_text_is_not_a_change(firewall: FakeFirewall) -> None:
+    """Nothing would differ on the wire, and an empty post is refused."""
+    resp = await SetShaperPipeTool(firewall).execute(
+        {"uuid": PIPE, "bandwidth": "850", "apply": False}
+    )
+    assert resp["structured"]["idempotent"] is True
+    assert firewall.writes == []
 
 
 @pytest.mark.asyncio

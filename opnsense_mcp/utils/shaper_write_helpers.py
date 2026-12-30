@@ -13,6 +13,7 @@ from opnsense_mcp.utils.shaper_serialize import (
     merge_flat_into_pipe,
     merge_flat_into_queue,
     merge_flat_into_rule,
+    same_flat_value,
 )
 from opnsense_mcp.utils.shaper_types import (
     DEFAULT_WAN_INTERFACES,
@@ -183,7 +184,7 @@ def detect_idempotent_set(
                 return _parse_boolish(a) == _parse_boolish(b)
             except (ValueError, TypeError):
                 return False
-        return a == b
+        return same_flat_value(a, b)
 
     def _compare_keys(keys: set[str], existing: dict, proposed: dict) -> bool:
         for key in keys:
