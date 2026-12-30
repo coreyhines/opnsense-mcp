@@ -94,7 +94,8 @@ class FlatShaperPipe(TypedDict, total=False):
     """Flat representation of one OPNsense traffic shaper pipe."""
 
     uuid: str
-    number: str
+    number: str  # ipfw pipe number, assigned by OPNsense
+    queue_size: int | None  # slots, 2-100; None is the dummynet default
     description: str
     enabled: bool
     bandwidth: int

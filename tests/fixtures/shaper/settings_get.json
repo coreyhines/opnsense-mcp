@@ -11,7 +11,8 @@
           "Mbit": {"selected": 1, "value": "Mbit/s"},
           "Gbit": {"selected": 0, "value": "Gbit/s"}
         },
-        "queue": "10000",
+        "number": "10000",
+        "queue": "",
         "mask": {
           "none": {"selected": 1, "value": "none"},
           "src-ip": {"selected": 0, "value": "source IP"},
@@ -47,7 +48,8 @@
           "Mbit": {"selected": 1, "value": "Mbit/s"},
           "Gbit": {"selected": 0, "value": "Gbit/s"}
         },
-        "queue": "10001",
+        "number": "10001",
+        "queue": "",
         "mask": {
           "none": {"selected": 1, "value": "none"},
           "src-ip": {"selected": 0, "value": "source IP"},

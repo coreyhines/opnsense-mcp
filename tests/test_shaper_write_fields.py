@@ -466,3 +466,42 @@ async def test_a_new_rule_without_ports_matches_any_port(
     assert resp["status"] == "success", resp
     rule = firewall.nodes["rule"][resp["structured"]["rule"]["uuid"]]
     assert (rule["src_port"], rule["dst_port"]) == ("any", "any")
+
+
+# --- 4. pipe number and queue size ----------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_pipe_number_and_queue_size_are_separate(firewall: FakeFirewall) -> None:
+    resp = await ListShaperPipesTool(firewall).execute({})
+    (pipe,) = resp["structured"]["pipes"]
+    assert pipe["number"] == "10000"
+    assert pipe["queue_size"] == 50
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("queue_size", ["", "50"])
+async def test_restore_recreates_a_pipe_with_its_queue_size(
+    firewall: FakeFirewall, queue_size: str
+) -> None:
+    firewall.nodes["pipe"][PIPE]["queue"] = queue_size
+    tool = DeleteShaperPipeTool(firewall)
+    token = (await tool.execute({"uuid": PIPE}))["structured"]["confirm_token"]
+    deleted = await tool.execute({"uuid": PIPE, "confirm": token, "apply": False})
+    resp = await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": deleted["snapshot_id"], "apply": False}
+    )
+    assert resp["status"] == "success", resp
+    (pipe,) = firewall.nodes["pipe"].values()
+    assert pipe["queue"] == queue_size
+    assert pipe["bandwidth"] == "850"
+
+
+@pytest.mark.asyncio
+async def test_restore_puts_back_a_changed_queue_size(firewall: FakeFirewall) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["pipe"][PIPE]["queue"] = "20"
+    await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, "apply": False}
+    )
+    assert firewall.nodes["pipe"][PIPE] == STORED["pipe"]

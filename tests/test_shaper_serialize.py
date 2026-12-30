@@ -144,10 +144,17 @@ def test_serialize_pipe_bandwidth_metric_is_enum_dict():
     assert payload["bandwidthMetric"]["Mbit"]["selected"] == 1
 
 
-def test_serialize_pipe_number_maps_to_queue_field():
-    flat = normalize_pipe(load("search_pipes.json")["rows"][0])
+def test_serialize_pipe_number_and_queue_size_have_their_own_fields():
+    flat = normalize_pipe({**load("search_pipes.json")["rows"][0], "queue": "50"})
     payload = serialize_pipe(flat)
-    assert payload["queue"] == "10000"
+    assert payload["number"] == "10000"
+    assert payload["queue"] == "50"
+
+
+def test_serialize_pipe_without_a_number_or_queue_size():
+    payload = serialize_pipe({"description": "p", "bandwidth": 10})
+    assert "number" not in payload
+    assert payload["queue"] == ""
 
 
 def test_serialize_pipe_ecn_string():

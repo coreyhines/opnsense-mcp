@@ -84,7 +84,8 @@ PIPE_WIRE_NAMES: dict[str, str] = {
     "description": "description",
     "bandwidth": "bandwidth",
     "bandwidth_metric": "bandwidthMetric",
-    "number": "queue",
+    "number": "number",
+    "queue_size": "queue",
     "mask": "mask",
     "scheduler": "scheduler",
     "codel_enable": "codel_enable",
@@ -261,7 +262,10 @@ def serialize_pipe(
         flat.get("bandwidth_metric", ""),
         template.get("bandwidthMetric"),
     )
-    payload["queue"] = flat.get("number", "")
+    # Required by the model and assigned on add, so a blank is never posted.
+    if flat.get("number"):
+        payload["number"] = str(flat["number"])
+    payload["queue"] = _int_or_empty(flat.get("queue_size"))
     payload["mask"] = _enum_field(
         MASK_OPTIONS, flat.get("mask", ""), template.get("mask")
     )

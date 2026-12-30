@@ -123,6 +123,7 @@ def detect_idempotent_set(
     pipe_keys = {
         "uuid",
         "number",
+        "queue_size",
         "description",
         "enabled",
         "bandwidth",

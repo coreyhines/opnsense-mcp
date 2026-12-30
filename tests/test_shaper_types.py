@@ -137,6 +137,7 @@ def test_flat_shaper_pipe_all_fields():
     pipe: FlatShaperPipe = {
         "uuid": "e93038e5-1234",
         "number": "10000",
+        "queue_size": None,
         "description": "Download pipe",
         "enabled": True,
         "bandwidth": 1776,

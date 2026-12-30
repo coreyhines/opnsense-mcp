@@ -100,7 +100,8 @@ def normalize_pipe(row: dict[str, Any]) -> FlatShaperPipe:
     """Normalize one pipe row (search or settings/get format) to :class:`FlatShaperPipe`."""
     return FlatShaperPipe(
         uuid=row.get("uuid", ""),
-        number=str(row.get("queue", "")),
+        number=str(row.get("number", "")),
+        queue_size=_parse_optional_int(row.get("queue", "")),
         description=row.get("description", ""),
         enabled=parse_boolish(row.get("enabled", "0")),
         bandwidth=_parse_required_int(row.get("bandwidth")),
