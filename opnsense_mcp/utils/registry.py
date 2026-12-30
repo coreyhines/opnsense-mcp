@@ -119,6 +119,17 @@ from opnsense_mcp.tools.routing_stack import (
     ToggleRouteTool,
 )
 from opnsense_mcp.tools.set_fw_rule import SetFwRuleTool
+from opnsense_mcp.tools.shaper_cake import (
+    CakeRetryTool,
+    CakeSettingsTool,
+    CakeStatusTool,
+    CreateCakeTool,
+    DeleteCakeTool,
+    GetCakeTool,
+    ListCakeTool,
+    UpdateCakeSettingsTool,
+    UpdateCakeTool,
+)
 from opnsense_mcp.tools.system import SystemTool
 from opnsense_mcp.tools.toggle_dhcp_range import ToggleDhcpRangeTool
 from opnsense_mcp.tools.toggle_fw_rule import ToggleFwRuleTool
@@ -156,8 +167,18 @@ class Tool(Protocol):
 
 
 # Every tool exposed by both servers, apart from the traffic shaper, which is
-# built separately and passed in (see `build_tools`).
+# built separately and passed in (see `build_tools`). The CAKE tools need only a
+# client, so they are here, which covers both servers.
 TOOL_CLASSES: tuple[type, ...] = (
+    CakeRetryTool,
+    CakeSettingsTool,
+    CakeStatusTool,
+    CreateCakeTool,
+    DeleteCakeTool,
+    GetCakeTool,
+    ListCakeTool,
+    UpdateCakeSettingsTool,
+    UpdateCakeTool,
     AliasesTool,
     ApplyDnsUlaTool,
     ApplyFwChangesTool,
