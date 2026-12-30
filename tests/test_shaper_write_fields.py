@@ -32,7 +32,11 @@ from opnsense_mcp.tools.shaper_rules import (
 )
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
 from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
-from opnsense_mcp.utils.shaper_serialize import flatten_gui_post_body
+from opnsense_mcp.utils.shaper_normalize import normalize_rule
+from opnsense_mcp.utils.shaper_serialize import (
+    flatten_gui_post_body,
+    merge_flat_into_rule_api_post,
+)
 from opnsense_mcp.utils.shaper_snapshot_store import clear_snapshots
 
 PIPE = "11111111-1111-4111-8111-111111111111"
@@ -387,6 +391,22 @@ async def test_update_changes_only_what_was_asked(
 def test_a_selection_without_options_is_posted_blank(empty: Any) -> None:
     post = flatten_gui_post_body({"interface2": empty, "sequence": "3"})
     assert post == {"interface2": "", "sequence": "3"}
+
+
+def test_an_unchanged_field_goes_back_as_fetched() -> None:
+    """Even one the flat view cannot hold: it reads ``interface`` as one value."""
+    fetched = {
+        "description": "old",
+        "interface": {
+            "lan": {"value": "LAN", "selected": 1},
+            "wan": {"value": "WAN", "selected": 1},
+        },
+    }
+    flat = normalize_rule(fetched) | {"description": "new"}
+    post = merge_flat_into_rule_api_post(fetched, flat)["rule"]
+    assert post["description"] == "new"
+    assert post["interface"] == "lan,wan"
+    assert "src_port" not in post
 
 
 @pytest.mark.asyncio
