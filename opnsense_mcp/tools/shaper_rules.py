@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
     SHAPER_LIST_SEARCH_SCHEMA,
+    fetch_shaper_node,
     parse_shaper_search_options,
     search_shaper_rules,
+    shaper_not_found_response,
 )
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
@@ -254,11 +256,7 @@ class GetShaperRuleTool:
 
         try:
             if uuid:
-                resp = await self.client._make_request(
-                    "GET",
-                    f"/trafficshaper/settings/get_rule/{uuid}",
-                )
-                row = resp.get("rule") or {}
+                row = await fetch_shaper_node(self.client, "rule", uuid)
                 if row:
                     rule = normalize_rule({**row, "uuid": row.get("uuid", uuid)})
                 else:
@@ -452,10 +450,9 @@ class SetShaperRuleTool:
             )
         hints: list[str] = []
         try:
-            gui_resp = await self.client._make_request(
-                "GET", f"/trafficshaper/settings/get_rule/{uuid}"
-            )
-            existing_gui = gui_resp.get("rule") or {}
+            existing_gui = await fetch_shaper_node(self.client, "rule", uuid)
+            if not existing_gui:
+                return shaper_not_found_response("rule", uuid)
             existing = normalize_rule({**existing_gui, "uuid": uuid})
             proposed = dict(existing)
             for key in (

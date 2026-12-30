@@ -7,9 +7,11 @@ from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
     SHAPER_LIST_SEARCH_SCHEMA,
+    fetch_shaper_node,
     parse_shaper_search_options,
     search_shaper_pipes,
     search_shaper_queues,
+    shaper_not_found_response,
 )
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
@@ -235,11 +237,7 @@ class GetShaperQueueTool:
 
         try:
             if uuid:
-                resp = await self.client._make_request(
-                    "GET",
-                    f"/trafficshaper/settings/get_queue/{uuid}",
-                )
-                row = resp.get("queue") or {}
+                row = await fetch_shaper_node(self.client, "queue", uuid)
                 if row:
                     queue = normalize_queue({**row, "uuid": row.get("uuid", uuid)})
                 else:
@@ -412,10 +410,9 @@ class SetShaperQueueTool:
                 summary="**Error:** uuid required.",
             )
         try:
-            gui_resp = await self.client._make_request(
-                "GET", f"/trafficshaper/settings/get_queue/{uuid}"
-            )
-            existing_gui = gui_resp.get("queue") or {}
+            existing_gui = await fetch_shaper_node(self.client, "queue", uuid)
+            if not existing_gui:
+                return shaper_not_found_response("queue", uuid)
             existing = normalize_queue({**existing_gui, "uuid": uuid})
             proposed = dict(existing)
             for key in ("description", "pipe_uuid", "weight", "enabled"):

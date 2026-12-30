@@ -17,6 +17,7 @@ import pytest
 from opnsense_mcp.tools.shaper_pipes import (
     AddShaperPipeTool,
     DeleteShaperPipeTool,
+    GetShaperPipeTool,
     ListShaperPipesTool,
     SetShaperPipeTool,
     ToggleShaperPipeTool,
@@ -25,6 +26,7 @@ from opnsense_mcp.tools.shaper_presets import ApplyShaperPresetTool
 from opnsense_mcp.tools.shaper_queues import (
     AddShaperQueueTool,
     DeleteShaperQueueTool,
+    GetShaperQueueTool,
     SetShaperQueueTool,
     ToggleShaperQueueTool,
 )
@@ -247,7 +249,7 @@ class FakeFirewall:
             return {"ts": tree}
         if verb == "get":
             if args[0] not in self.nodes[kind]:
-                return {}
+                return []  # type: ignore[return-value]
             return {kind: self._get(kind, args[0])}
 
         assert method == "POST"
@@ -819,3 +821,28 @@ async def test_lists_and_snapshots_hold_every_row(
     assert {r["uuid"] for r in snapshot["search_rules"]} == {RULE, *late}
     plan = await plan_orphan_removal(firewall, snapshot)
     assert plan == {"rules": [], "queues": [], "pipes": []}
+
+
+# --- 9. an unknown uuid ------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kind", "tool", "params"),
+    [
+        *UPDATES,
+        ("pipe", GetShaperPipeTool, {}),
+        ("queue", GetShaperQueueTool, {}),
+        ("rule", GetShaperRuleTool, {}),
+    ],
+)
+async def test_an_unknown_uuid_is_not_found(
+    firewall: FakeFirewall, kind: str, tool: Any, params: dict[str, Any]
+) -> None:
+    """``get_*`` answers ``[]`` for it, and ``set_*`` would create the object."""
+    missing = "99999999-9999-4999-8999-999999999999"
+    resp = await tool(firewall).execute({"uuid": missing, **params})
+    assert resp["status"] == "error"
+    assert resp["structured"]["error"] == f"{kind} not found"
+    assert resp["structured"]["uuid"] == missing
+    assert firewall.writes == []

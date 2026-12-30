@@ -127,6 +127,26 @@ async def fetch_shaper_settings_raw(client: ClientT) -> dict[str, Any]:
     return await client._make_request("GET", "/trafficshaper/settings/get")
 
 
+async def fetch_shaper_node(client: ClientT, kind: str, uuid: str) -> dict[str, Any]:
+    """GET one pipe, queue or rule; ``{}`` when the uuid is unknown.
+
+    OPNsense answers an unknown uuid with an empty PHP array, a JSON list.
+    """
+    resp = await client._make_request(
+        "GET", f"/trafficshaper/settings/get_{kind}/{uuid}"
+    )
+    return (resp.get(kind) or {}) if isinstance(resp, dict) else {}
+
+
+def shaper_not_found_response(kind: str, uuid: str) -> dict[str, Any]:
+    """Error envelope for a uuid no pipe, queue or rule has."""
+    return make_tool_response(
+        status=TOOL_STATUS_ERROR,
+        structured={"error": f"{kind} not found", "uuid": uuid},
+        summary=f"**Error:** No {kind} matched `{uuid}`.",
+    )
+
+
 async def search_shaper_pipes(
     client: ClientT,
     *,

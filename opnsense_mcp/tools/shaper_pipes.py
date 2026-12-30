@@ -7,8 +7,10 @@ from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
     SHAPER_LIST_SEARCH_SCHEMA,
+    fetch_shaper_node,
     parse_shaper_search_options,
     search_shaper_pipes,
+    shaper_not_found_response,
 )
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
@@ -258,11 +260,7 @@ class GetShaperPipeTool:
 
         try:
             if uuid:
-                resp = await self.client._make_request(
-                    "GET",
-                    f"/trafficshaper/settings/get_pipe/{uuid}",
-                )
-                row = resp.get("pipe") or {}
+                row = await fetch_shaper_node(self.client, "pipe", uuid)
                 if row:
                     pipe = normalize_pipe({**row, "uuid": row.get("uuid", uuid)})
                 else:
@@ -465,11 +463,9 @@ class SetShaperPipeTool:
             return refused
         apply = bool(params.get("apply", True))
         try:
-            existing_resp = await self.client._make_request(
-                "GET",
-                f"/trafficshaper/settings/get_pipe/{uuid}",
-            )
-            existing_gui = existing_resp.get("pipe") or {}
+            existing_gui = await fetch_shaper_node(self.client, "pipe", uuid)
+            if not existing_gui:
+                return shaper_not_found_response("pipe", uuid)
             existing_flat = normalize_pipe({**existing_gui, "uuid": uuid})
             proposed = dict(existing_flat)
             for key in (
