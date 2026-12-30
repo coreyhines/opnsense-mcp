@@ -2552,7 +2552,7 @@
     }
   },
   "restore_shaper_snapshot": {
-    "description": "Restore traffic shaper config from a prior snapshot_id, recreating pipes/queues/rules deleted since. Set remove_orphans=true to also delete pipes/queues/rules not in the snapshot; that returns a deletion plan and a confirm token first.",
+    "description": "Restore traffic shaper config from a prior snapshot_id, recreating pipes/queues/rules/CAKE entries deleted since. Set remove_orphans=true to also delete those not in the snapshot; that returns a deletion plan and a confirm token first. CAKE's subtick and subtick_scope are reported, not restored. A restore that would make the firewall load or unload the sub-tick dummynet module also needs a confirm token",
     "inputSchema": {
       "properties": {
         "apply": {
@@ -2560,7 +2560,7 @@
           "type": "boolean"
         },
         "confirm": {
-          "description": "Token from a prior remove_orphans call; confirms that snapshot and that exact deletion set",
+          "description": "Token from a prior call; confirms that snapshot and that exact deletion set and kernel module change",
           "type": "string"
         },
         "remove_orphans": {

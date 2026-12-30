@@ -97,6 +97,11 @@ GENERAL_FIELDS: tuple[str, ...] = (
 PLUGIN_MISSING = "plugin_missing"
 PRIVILEGE_MISSING = "privilege_missing"
 
+# How far CAKE could be read; see CakeView and the `cake` part of a snapshot.
+CAKE_READ = "read"
+CAKE_NOT_INSTALLED = "not_installed"
+CAKE_UNREADABLE = "unreadable"
+
 
 class CakeError(Exception):
     """A CAKE request that was refused, or an answer that cannot be used.
@@ -157,6 +162,11 @@ async def cake_request(client: Any, method: str, endpoint: str, **kwargs: Any) -
         raise explain_cake_error(exc) from exc
 
 
+# What a read that must not raise turns into "unreadable". ValueError is a field
+# that has no flat form.
+READ_ERRORS = (APIError, CakeError, TimeoutError, ValueError)
+
+
 @dataclass
 class ShaperPipe:
     """What the CAKE checks need to know about one shaper pipe."""
@@ -194,7 +204,9 @@ def _array_rows(tree: Any, section: str, item: str) -> dict[str, dict[str, str]]
     rows = container.get(item) if isinstance(container, dict) else None
     if rows == []:
         return {}
-    if not isinstance(rows, dict):
+    if not isinstance(rows, dict) or not all(
+        isinstance(node, dict) for node in rows.values()
+    ):
         raise CakeError(f"settings/get answered without {section}.{item}")
     return {uuid: flatten_mvc_node(node) for uuid, node in rows.items()}
 
@@ -215,18 +227,24 @@ async def _kernel_numbers(client: Any) -> dict[str, str]:
     return numbers
 
 
+async def read_settings(
+    client: Any,
+) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+    """The general settings, and every stored field of each entry by uuid."""
+    answer = await cake_request(client, "GET", SETTINGS_GET)
+    cake = answer.get("cake") if isinstance(answer, dict) else None
+    if not isinstance(cake, dict) or not isinstance(cake.get("general"), dict):
+        raise CakeError("cake/settings/get answered without the CAKE settings")
+    return flatten_mvc_node(cake["general"]), _array_rows(cake, "pipes", "pipe")
+
+
 async def read_state(client: Any) -> CakeState:
     """Read the CAKE settings and the shaper objects they depend on.
 
     settings/get is used over the search endpoints for everything but the
     number, because it carries option keys rather than display labels.
     """
-    answer = await cake_request(client, "GET", SETTINGS_GET)
-    cake = answer.get("cake") if isinstance(answer, dict) else None
-    if not isinstance(cake, dict) or not isinstance(cake.get("general"), dict):
-        raise CakeError("cake/settings/get answered without the CAKE settings")
-    entries = _array_rows(cake, "pipes", "pipe")
-
+    general, entries = await read_settings(client)
     shaper = await client._make_request("GET", "/trafficshaper/settings/get")
     ts = shaper.get("ts") if isinstance(shaper, dict) else None
     numbers = await _kernel_numbers(client)
@@ -241,7 +259,7 @@ async def read_state(client: Any) -> CakeState:
         for uuid, row in _array_rows(ts, "pipes", "pipe").items()
     }
     return CakeState(
-        general=flatten_mvc_node(cake["general"]),
+        general=general,
         entries=entries,
         pipes=pipes,
         rules=list(_array_rows(ts, "rules", "rule").values()),
@@ -357,6 +375,41 @@ def cleared_values(params: dict[str, Any]) -> dict[str, str]:
     return dict.fromkeys(names, "")
 
 
+def _pipe_label(pipe: ShaperPipe) -> str:
+    """The pipe as messages name it."""
+    return f"pipe {pipe.number or pipe.uuid} ({pipe.description})"
+
+
+def pipe_obstacles(state: CakeState, pipe: ShaperPipe) -> list[CakeError]:
+    """What keeps CAKE from running on *pipe*, or from seeing its traffic."""
+    label = _pipe_label(pipe)
+    obstacles: list[CakeError] = []
+    if pipe.mask != "none":
+        obstacles.append(
+            CakeError(
+                f"{label} has mask {pipe.mask}, and the plugin skips a masked pipe. "
+                "Set its mask to none; CAKE isolates hosts by itself.",
+                "pipe_masked",
+            )
+        )
+    # The plugin reads a rule without an enabled value as enabled.
+    direct = [
+        rule.get("description") or f"sequence {rule.get('sequence') or '?'}"
+        for rule in state.rules
+        if parse_boolish(rule.get("enabled") or "1") and rule.get("target") == pipe.uuid
+    ]
+    if direct:
+        obstacles.append(
+            CakeError(
+                f"{label} is the direct target of shaper rule(s) {', '.join(direct)}. "
+                "Their traffic goes through the pipe's FIFO and CAKE never sees it. "
+                "Point them at a queue on the pipe first.",
+                "rule_targets_pipe",
+            )
+        )
+    return obstacles
+
+
 def refuse_unsuitable_pipe(
     state: CakeState, pipe_uuid: str, *, entry_uuid: str | None = None
 ) -> None:
@@ -364,29 +417,13 @@ def refuse_unsuitable_pipe(
     pipe = state.pipes.get(pipe_uuid)
     if pipe is None:
         raise CakeError(f"no shaper pipe has uuid {pipe_uuid!r}", "pipe_not_found")
-    label = f"pipe {pipe.number or pipe.uuid} ({pipe.description})"
     for uuid, row in state.entries.items():
         if uuid != entry_uuid and row.get("pipe") == pipe_uuid:
-            raise CakeError(f"{label} already has CAKE entry {uuid}", "pipe_in_use")
-    if pipe.mask != "none":
-        raise CakeError(
-            f"{label} has mask {pipe.mask}, and the plugin skips a masked pipe. "
-            "Set its mask to none; CAKE isolates hosts by itself.",
-            "pipe_masked",
-        )
-    # The plugin reads a rule without an enabled value as enabled.
-    direct = [
-        rule.get("description") or f"sequence {rule.get('sequence') or '?'}"
-        for rule in state.rules
-        if parse_boolish(rule.get("enabled") or "1") and rule.get("target") == pipe_uuid
-    ]
-    if direct:
-        raise CakeError(
-            f"{label} is the direct target of shaper rule(s) {', '.join(direct)}. "
-            "Their traffic goes through the pipe's FIFO and CAKE never sees it. "
-            "Point them at a queue on the pipe first.",
-            "rule_targets_pipe",
-        )
+            raise CakeError(
+                f"{_pipe_label(pipe)} already has CAKE entry {uuid}", "pipe_in_use"
+            )
+    for obstacle in pipe_obstacles(state, pipe):
+        raise obstacle
 
 
 def pipe_hints(state: CakeState, pipe_uuid: str) -> list[str]:
@@ -422,6 +459,38 @@ async def read_status(client: Any) -> dict[str, Any]:
     ):
         raise CakeError("the plugin could not read the CAKE status", "status_failed")
     return answer
+
+
+@dataclass
+class CakeView:
+    """CAKE as far as it could be read, for tools that also work without it.
+
+    ``availability`` is ``read``, ``not_installed`` or ``unreadable``. In the
+    last case ``reason`` says why, and ``state`` may still hold the settings
+    when only the kernel status is missing.
+    """
+
+    availability: str
+    reason: str = ""
+    state: CakeState | None = None
+    status: dict[str, Any] | None = None
+
+
+def unavailable(exc: Exception) -> tuple[str, str]:
+    """The availability and reason behind a failed CAKE read."""
+    missing = isinstance(exc, CakeError) and exc.code == PLUGIN_MISSING
+    return (CAKE_NOT_INSTALLED if missing else CAKE_UNREADABLE), str(exc)
+
+
+async def read_view(client: Any, *, with_state: bool = True) -> CakeView:
+    """Read CAKE without raising, keeping "not installed" and "unreadable" apart."""
+    state = None
+    try:
+        if with_state:
+            state = await read_state(client)
+        return CakeView(CAKE_READ, "", state, await read_status(client))
+    except READ_ERRORS as exc:
+        return CakeView(*unavailable(exc), state)
 
 
 def cake_schedulers(status: dict[str, Any]) -> dict[str, str]:
@@ -576,3 +645,33 @@ def subtick_problems(state: CakeState, status: dict[str, Any]) -> list[dict[str,
             }
         )
     return problems
+
+
+async def verify_runtime(
+    client: Any, *, released: set[str], check_subtick: bool
+) -> tuple[dict[str, Any], list[str]]:
+    """Compare the running shaper with the stored settings after an apply."""
+    try:
+        state = await read_state(client)
+        status = await read_status(client)
+    except READ_ERRORS as exc:
+        logger.warning("CAKE apply could not be verified: %s", exc)
+        return {
+            "applied": False,
+            "verification": "unverified",
+            "reason": f"the running state could not be read: {exc}",
+        }, ["Check it with action='cake_status'; the change may be live."]
+
+    problems = runtime_problems(state, status, released)
+    if check_subtick:
+        problems += subtick_problems(state, status)
+    warnings = [str(w) for w in status.get("warnings") or []]
+    fields: dict[str, Any] = {
+        "applied": not problems,
+        "verification": "mismatch" if problems else "confirmed",
+        "plugin_warnings": warnings,
+    }
+    if problems:
+        fields["problems"] = problems
+        fields["reason"] = "; ".join(p["problem"] for p in problems)
+    return fields, warnings

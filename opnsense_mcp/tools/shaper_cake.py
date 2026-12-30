@@ -46,9 +46,10 @@ from opnsense_mcp.utils.shaper_cake import (
     refuse_unsuitable_pipe,
     runtime_problems,
     subtick_needed,
-    subtick_problems,
+    verify_runtime,
     wire_values,
 )
+from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
 from opnsense_mcp.utils.shaper_types import (
     TOOL_STATUS_CONFIRMATION_REQUIRED,
     TOOL_STATUS_ERROR,
@@ -138,42 +139,13 @@ def _require_result(answer: Any, expected: str) -> None:
         raise CakeError(f"the firewall answered {answer!r}, not {expected!r}")
 
 
-async def _verify(
-    client: Any, *, released: set[str], check_subtick: bool
-) -> tuple[dict[str, Any], list[str]]:
-    """Compare the running shaper with the stored settings after an apply."""
-    try:
-        state = await read_state(client)
-        status = await read_status(client)
-    except (APIError, CakeError) as exc:
-        logger.warning("CAKE apply could not be verified: %s", exc)
-        return {
-            "applied": False,
-            "verification": "unverified",
-            "reason": f"the running state could not be read: {exc}",
-        }, ["Check it with action='cake_status'; the change may be live."]
-
-    problems = runtime_problems(state, status, released)
-    if check_subtick:
-        problems += subtick_problems(state, status)
-    warnings = [str(w) for w in status.get("warnings") or []]
-    fields: dict[str, Any] = {
-        "applied": not problems,
-        "verification": "mismatch" if problems else "confirmed",
-        "plugin_warnings": warnings,
-    }
-    if problems:
-        fields["problems"] = problems
-        fields["reason"] = "; ".join(p["problem"] for p in problems)
-    return fields, warnings
-
-
 async def _finish(
     client: Any,
     params: dict[str, Any],
     *,
     summary: str,
     structured: dict[str, Any],
+    snapshot_id: str,
     hints: list[str] | None = None,
     released: set[str] | None = None,
     check_subtick: bool = False,
@@ -195,6 +167,7 @@ async def _finish(
             },
             summary=f"{summary} Stored, not applied.",
             hints=hints,
+            snapshot_id=snapshot_id,
         )
     try:
         answer = await run_apply(client, SERVICE_RECONFIGURE)
@@ -211,8 +184,9 @@ async def _finish(
             },
             summary=f"{summary} Stored, but the apply failed: {exc}",
             hints=hints,
+            snapshot_id=snapshot_id,
         )
-    fields, more = await _verify(
+    fields, more = await verify_runtime(
         client, released=released or set(), check_subtick=check_subtick
     )
     return make_tool_response(
@@ -229,6 +203,7 @@ async def _finish(
             else f"{summary} Reloaded, but not confirmed live: {fields['reason']}"
         ),
         hints=hints + more,
+        snapshot_id=snapshot_id,
     )
 
 
@@ -480,6 +455,9 @@ class CreateCakeTool:
             raise CakeError("pipe is required: the uuid of a shaper pipe")
         state = await read_state(self.client)
         refuse_unsuitable_pipe(state, values["pipe"])
+        snapshot_id = await capture_pre_mutation_snapshot(
+            self.client, description=f"Before create CAKE entry on {values['pipe']}"
+        )
         answer = await cake_request(
             self.client, "POST", ADD_PIPE, call_class="write", json={"pipe": values}
         )
@@ -491,6 +469,7 @@ class CreateCakeTool:
             params,
             summary=f"**Created CAKE entry** `{uuid}`.",
             structured={"uuid": uuid, "written": values},
+            snapshot_id=snapshot_id,
             hints=pipe_hints(state, values["pipe"]),
             released={values["pipe"]} if disabled else None,
         )
@@ -546,6 +525,9 @@ class UpdateCakeTool:
 
         # set_pipe gets the whole entry, so fields not passed keep their value.
         merged = merge_for_set(stored, changes)
+        snapshot_id = await capture_pre_mutation_snapshot(
+            self.client, description=f"Before update CAKE entry {uuid}"
+        )
         answer = await cake_request(
             self.client,
             "POST",
@@ -563,6 +545,7 @@ class UpdateCakeTool:
                 "written": changes,
                 "previous": present_entry(uuid, stored, state),
             },
+            snapshot_id=snapshot_id,
             hints=hints,
             released={old_pipe, new_pipe},
         )
@@ -606,6 +589,9 @@ class DeleteCakeTool:
                 structured={"confirm_token": token["token"], "entry": previous},
                 summary=f"**Confirmation required.** {token['message']}",
             )
+        snapshot_id = await capture_pre_mutation_snapshot(
+            self.client, description=f"Before delete CAKE entry {uuid}"
+        )
         answer = await cake_request(
             self.client, "POST", f"{DEL_PIPE}/{uuid}", call_class="write"
         )
@@ -615,6 +601,7 @@ class DeleteCakeTool:
             params,
             summary=f"**Deleted CAKE entry** `{uuid}`.",
             structured={"uuid": uuid, "previous": previous},
+            snapshot_id=snapshot_id,
             released={stored.get("pipe", "")},
         )
 
@@ -716,6 +703,9 @@ class UpdateCakeSettingsTool:
                 "It loads once a CAKE entry is enabled, or a pipe exists with "
                 "subtick_scope all."
             )
+        snapshot_id = await capture_pre_mutation_snapshot(
+            self.client, description="Before update CAKE settings"
+        )
         # `general` alone: naming `pipes` here would write the entries too.
         answer = await cake_request(
             self.client,
@@ -734,6 +724,7 @@ class UpdateCakeSettingsTool:
                 "settings": present_general(merged),
                 "previous": present_general(state.general),
             },
+            snapshot_id=snapshot_id,
             hints=hints,
             check_subtick=True,
         )
@@ -790,7 +781,9 @@ class CakeRetryTool:
             if explained.code in (PLUGIN_MISSING, PRIVILEGE_MISSING):
                 raise explained from exc
             return _error(f"the retry did not complete: {exc}", "apply_failed")
-        fields, hints = await _verify(self.client, released=set(), check_subtick=True)
+        fields, hints = await verify_runtime(
+            self.client, released=set(), check_subtick=True
+        )
         return make_tool_response(
             status=TOOL_STATUS_SUCCESS if fields["applied"] else TOOL_STATUS_WARNING,
             structured={"retry_result": answer, **fields},

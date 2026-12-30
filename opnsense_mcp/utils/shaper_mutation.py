@@ -13,6 +13,14 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_rules,
 )
 from opnsense_mcp.utils.apply import ApplyError, run_apply
+from opnsense_mcp.utils.shaper_cake import (
+    CAKE_READ,
+    READ_ERRORS,
+    read_settings,
+    unavailable,
+    verify_runtime,
+)
+from opnsense_mcp.utils.shaper_cake_restore import CakePlan, restore_cake
 from opnsense_mcp.utils.shaper_normalize import (
     normalize_pipe,
     normalize_queue,
@@ -60,12 +68,31 @@ async def _search_rows(client: ClientT, path: str) -> list[dict[str, Any]]:
     return await fetch_shaper_search_rows(client, path, fetch_all=True)
 
 
+async def _capture_cake(client: ClientT) -> dict[str, Any]:
+    """The CAKE part of a snapshot, or why it has none.
+
+    A failed read must not stop a write to the shaper itself, and must not
+    look like a firewall without CAKE entries either.
+    """
+    try:
+        general, entries = await read_settings(client)
+    except READ_ERRORS as exc:
+        availability, reason = unavailable(exc)
+        return {"availability": availability, "reason": reason}
+    return {
+        "availability": CAKE_READ,
+        "reason": "",
+        "general": general,
+        "entries": entries,
+    }
+
+
 async def capture_pre_mutation_snapshot(
     client: ClientT,
     *,
     description: str = "",
 ) -> str:
-    """Capture settings/get + search rows before a mutation."""
+    """Capture the shaper and CAKE settings before a mutation."""
     settings_raw = await fetch_shaper_settings_raw(client)
     pipes = await _search_rows(client, "/trafficshaper/settings/search_pipes")
     queues = await _search_rows(client, "/trafficshaper/settings/search_queues")
@@ -76,6 +103,7 @@ async def capture_pre_mutation_snapshot(
         search_queues=queues,
         search_rules=rules,
         description=description,
+        cake=await _capture_cake(client),
     )
 
 
@@ -199,6 +227,7 @@ async def apply_snapshot_restore(
     *,
     orphans: dict[str, list[str]] | None = None,
     results: list[dict[str, Any]] | None = None,
+    cake: CakePlan | None = None,
 ) -> tuple[list[dict[str, Any]], int]:
     """Replay *snapshot* and return ``(results, resource_updates)``.
 
@@ -216,6 +245,9 @@ async def apply_snapshot_restore(
     Pipes, queues and rules are the whole model, so nothing is left for
     ``settings/set``. That endpoint also refuses a ``settings/get`` tree: its
     option fields are maps, and ``setNodes`` wants a single value.
+
+    *cake* is what to do with the CAKE entries. They go after the pipes they
+    name and before the orphans, since a pipe with an entry cannot be deleted.
 
     *orphans* is a confirmed deletion set; it is deleted after the replay.
     *results* collects steps as they complete, so a caller still holds the
@@ -337,6 +369,9 @@ async def apply_snapshot_restore(
                 }
             )
         resource_updates += 1
+
+    if cake is not None:
+        resource_updates += await restore_cake(client, cake, uuid_map, results)
 
     if orphans:
         await remove_orphan_shaper_resources(client, orphans, results)
@@ -469,12 +504,16 @@ async def finish_mutation(
     hints: list[str] | None = None,
     status: str = "success",
     verify_kernel: bool = False,
+    verify_cake: CakePlan | None = None,
 ) -> dict[str, Any]:
     """Apply reconfigure when requested and return standard tool envelope.
 
     With ``verify_kernel``, an applied change is checked against the running
     shaper before it is reported as done. A delete used to report
     ``applied: true`` while the kernel still held the pipe.
+
+    With ``verify_cake``, the same goes for CAKE: its plugin leaves a pipe on
+    its own scheduler without failing the reload.
 
     A reconfigure that does not apply is reported, not raised: the change
     stays staged, ``applied`` is false and ``apply_error`` carries the
@@ -510,6 +549,21 @@ async def finish_mutation(
             merged["config_applied"] = True
             merged["applied"] = False
             final_status = TOOL_STATUS_WARNING
+
+    if verify_cake is not None and reconfigure_result is not None:
+        fields, cake_hints = await verify_runtime(
+            client,
+            released=verify_cake.released,
+            check_subtick=verify_cake.changes_general or bool(verify_cake.module),
+        )
+        all_hints.extend(cake_hints)
+        live = fields.pop("applied")
+        merged["cake_verification"] = fields
+        if not live:
+            merged["config_applied"] = True
+            merged["applied"] = False
+            final_status = TOOL_STATUS_WARNING
+            all_hints.append(f"CAKE is not confirmed live: {fields['reason']}")
 
     return build_mutation_response(
         merged,

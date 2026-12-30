@@ -1,0 +1,509 @@
+"""CAKE in shaper snapshots: what is captured, and what a restore does.
+
+The two failures to avoid: reading "could not be read" as "there were no
+entries", which would delete them all, and swapping the dummynet kernel module
+as a side effect.
+"""
+
+from __future__ import annotations
+
+import copy
+from typing import TYPE_CHECKING, Any
+
+import pytest
+
+from opnsense_mcp.tools.shaper_cake import (
+    CreateCakeTool,
+    DeleteCakeTool,
+    UpdateCakeSettingsTool,
+    UpdateCakeTool,
+)
+from opnsense_mcp.tools.shaper_pipes import AddShaperPipeTool, DeleteShaperPipeTool
+from opnsense_mcp.tools.shaper_queues import DeleteShaperQueueTool
+from opnsense_mcp.tools.shaper_rules import DeleteShaperRuleTool
+from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
+from opnsense_mcp.utils import shaper_snapshot_store as store
+from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
+from tests.cake_firewall import DOWN_ENTRY, ENTRY_DEFAULTS
+from tests.shaper_firewall import ShaperFirewall
+from tests.test_shaper_write_fields import PIPE, QUEUE, RULE
+
+if TYPE_CHECKING:
+    from pathlib import Path
+
+SECOND = "11111111-1111-4111-8111-222222222222"
+SECOND_ENTRY = "33333333-aaaa-4aaa-8aaa-000000000002"
+
+pytestmark = pytest.mark.asyncio
+
+
+@pytest.fixture
+def firewall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> ShaperFirewall:
+    """A firewall whose one pipe runs CAKE, and an empty snapshot store."""
+    monkeypatch.setenv("OPNSENSE_BACKUP_DIR", str(tmp_path))
+    store.clear_snapshots()
+    return ShaperFirewall()
+
+
+def add_second(firewall: ShaperFirewall, *, entry: bool = True) -> None:
+    """A second pipe, with a CAKE entry of its own."""
+    firewall.pipes[SECOND] = {
+        **firewall.pipes[PIPE],
+        "number": "10001",
+        "description": "Upload pipe",
+    }
+    if entry:
+        firewall.entries[SECOND_ENTRY] = {**ENTRY_DEFAULTS, "pipe": SECOND}
+    firewall._reload()
+
+
+async def restore(firewall: ShaperFirewall, snapshot_id: str, **params: Any) -> Any:
+    return await RestoreShaperSnapshotTool(firewall).execute(
+        {"snapshot_id": snapshot_id, **params}
+    )
+
+
+async def confirmed(firewall: ShaperFirewall, snapshot_id: str, **params: Any) -> Any:
+    """Ask, then repeat with the token."""
+    plan = await restore(firewall, snapshot_id, **params)
+    assert plan["status"] == "confirmation_required", plan
+    token = plan["structured"]["confirm_token"]
+    return await restore(firewall, snapshot_id, confirm=token, **params)
+
+
+async def delete(tool: Any, uuid: str) -> dict[str, Any]:
+    token = (await tool.execute({"uuid": uuid}))["structured"]["confirm_token"]
+    done = await tool.execute({"uuid": uuid, "confirm": token})
+    assert done["structured"].get("applied") is not None, done
+    return done
+
+
+# --- the whole chain ----------------------------------------------------------
+
+
+@pytest.mark.parametrize("restart", [False, True])
+async def test_a_deleted_chain_comes_back_with_every_field(
+    firewall: ShaperFirewall, restart: bool
+) -> None:
+    before = copy.deepcopy(firewall.nodes)
+    entry = dict(firewall.entries[DOWN_ENTRY])
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    await delete(DeleteCakeTool(firewall), DOWN_ENTRY)
+    await delete(DeleteShaperRuleTool(firewall), RULE)
+    await delete(DeleteShaperQueueTool(firewall), QUEUE)
+    await delete(DeleteShaperPipeTool(firewall), PIPE)
+    assert not any([*firewall.nodes.values(), firewall.entries])
+    if restart:
+        store.clear_snapshots()
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "success", result
+    assert result["structured"]["applied"] is True
+    new = {r["snapshot_uuid"]: r["uuid"] for r in result["structured"]["recreated"]}
+    assert set(new) == {PIPE, QUEUE, RULE, DOWN_ENTRY}
+    assert new[PIPE] != PIPE
+    # OPNsense numbers a new pipe or queue itself.
+    renumbered = {"number": "10009"}
+    assert firewall.nodes == {
+        "pipe": {new[PIPE]: {**before["pipe"][PIPE], **renumbered}},
+        "queue": {
+            new[QUEUE]: {**before["queue"][QUEUE], **renumbered, "pipe": new[PIPE]}
+        },
+        "rule": {new[RULE]: {**before["rule"][RULE], "target": new[QUEUE]}},
+    }
+    # The entry keeps its uuid and follows the pipe to its new one.
+    assert firewall.entries == {DOWN_ENTRY: {**entry, "pipe": new[PIPE]}}
+    assert list(firewall.sched) == ["10009"]
+
+
+async def test_a_changed_entry_is_put_back_and_an_equal_one_left(
+    firewall: ShaperFirewall,
+) -> None:
+    add_second(firewall)
+    entry = dict(firewall.entries[DOWN_ENTRY])
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.entries[DOWN_ENTRY].update(ecn="1", memlimit="", description="x")
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["structured"]["applied"] is True
+    assert firewall.entries[DOWN_ENTRY] == entry
+    assert [e for e in firewall.writes() if e.startswith("/cake/")] == [
+        f"/cake/settings/set_pipe/{DOWN_ENTRY}"
+    ]
+
+
+async def test_entries_that_traded_pipes_trade_back(firewall: ShaperFirewall) -> None:
+    """A pipe takes one entry, so neither can be written while the other sits."""
+    add_second(firewall)
+    before = copy.deepcopy(firewall.entries)
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.entries[DOWN_ENTRY]["pipe"] = SECOND
+    firewall.entries[SECOND_ENTRY]["pipe"] = PIPE
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "success", result
+    assert firewall.entries == before
+    assert result["structured"]["orphans_removed"] == 0
+
+
+async def test_entries_whose_pipe_is_gone_do_not_block_a_restore(
+    firewall: ShaperFirewall,
+) -> None:
+    for uuid in (DOWN_ENTRY, SECOND_ENTRY):
+        firewall.entries[uuid] = {**ENTRY_DEFAULTS, "enabled": "0", "pipe": "gone"}
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "success", result
+    assert {e["pipe"] for e in firewall.entries.values()} == {"gone"}
+
+
+# --- entries created since ----------------------------------------------------
+
+
+async def test_an_entry_created_since_stays_and_is_named(
+    firewall: ShaperFirewall,
+) -> None:
+    add_second(firewall, entry=False)
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    add_second(firewall)
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["structured"]["cake"]["not_in_snapshot"] == [SECOND_ENTRY]
+    assert SECOND_ENTRY in firewall.entries
+
+
+async def test_remove_orphans_deletes_the_entry_before_its_pipe(
+    firewall: ShaperFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    add_second(firewall)
+
+    plan = await restore(firewall, snapshot_id, remove_orphans=True)
+
+    assert plan["status"] == "confirmation_required"
+    assert plan["structured"]["deletion_plan"] == {
+        "rules": [],
+        "queues": [],
+        "pipes": [SECOND],
+        "cake_entries": [SECOND_ENTRY],
+    }
+    assert SECOND_ENTRY in firewall.entries
+
+    result = await confirmed(firewall, snapshot_id, remove_orphans=True)
+
+    assert result["structured"]["applied"] is True, result
+    assert result["structured"]["orphans_removed"] == 2
+    assert (list(firewall.pipes), list(firewall.entries)) == ([PIPE], [DOWN_ENTRY])
+
+
+async def test_a_token_does_not_cover_an_entry_created_after_it(
+    firewall: ShaperFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    add_second(firewall, entry=False)
+    plan = await restore(firewall, snapshot_id, remove_orphans=True)
+    add_second(firewall)
+
+    result = await restore(
+        firewall,
+        snapshot_id,
+        remove_orphans=True,
+        confirm=plan["structured"]["confirm_token"],
+    )
+
+    assert result["status"] == "error"
+    assert result["structured"]["deletion_set_changed"] is True
+    assert SECOND_ENTRY in firewall.entries
+
+
+async def test_a_newer_entry_on_the_same_pipe_is_refused_before_any_write(
+    firewall: ShaperFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    del firewall.entries[DOWN_ENTRY]
+    firewall.entries[SECOND_ENTRY] = {**ENTRY_DEFAULTS, "pipe": PIPE}
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "error"
+    assert result["structured"]["error_code"] == "pipe_in_use"
+    assert firewall.writes() == []
+
+    result = await confirmed(firewall, snapshot_id, remove_orphans=True)
+
+    assert result["status"] == "success", result
+    assert list(firewall.entries) == [DOWN_ENTRY]
+
+
+# --- CAKE that could not be read --------------------------------------------------
+
+
+@pytest.mark.parametrize("remove_orphans", [False, True])
+async def test_unreadable_at_capture_is_not_no_entries(
+    firewall: ShaperFirewall, remove_orphans: bool
+) -> None:
+    firewall.http_errors = {"/cake/": 403}
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    cake = (store.get_snapshot(snapshot_id) or {})["cake"]
+    assert cake["availability"] == "unreadable"
+    assert "entries" not in cake
+    firewall.http_errors = {}
+    before = copy.deepcopy(firewall.entries)
+    firewall.pipes[PIPE]["bandwidth"] = "1"
+
+    result = await restore(firewall, snapshot_id, remove_orphans=remove_orphans)
+
+    assert result["status"] == "success", result
+    assert firewall.pipes[PIPE]["bandwidth"] == "850"
+    assert firewall.entries == before
+    assert result["structured"]["cake"]["restored"] is False
+    assert "403" in result["structured"]["cake"]["reason"]
+    assert any("left as it is" in hint for hint in result["hints"])
+
+
+async def test_the_write_that_captured_no_cake_says_so(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.http_errors = {"/cake/": 403}
+    added = await AddShaperPipeTool(firewall).execute(
+        {"description": "p", "bandwidth": 10}
+    )
+
+    assert added["status"] == "success"
+    assert added["snapshot_persisted"] is True
+    assert any("holds no CAKE settings" in hint for hint in added["hints"])
+
+
+async def test_a_pipe_with_an_entry_is_not_deleted_when_cake_is_left_alone(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.http_errors = {"/cake/": 403}
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.http_errors = {}
+    add_second(firewall)
+
+    result = await restore(firewall, snapshot_id, remove_orphans=True)
+
+    assert result["structured"]["error_code"] == "pipe_in_use"
+    assert firewall.writes() == []
+
+
+async def test_unreadable_at_restore_puts_the_shaper_back_and_warns(
+    firewall: ShaperFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.pipes[PIPE]["bandwidth"] = "1"
+    firewall.http_errors = {"/cake/": 403}
+
+    result = await restore(firewall, snapshot_id)
+
+    assert firewall.pipes[PIPE]["bandwidth"] == "850"
+    assert result["status"] == "warning"
+    assert result["structured"]["cake"]["restored"] is False
+    assert result["structured"]["applied"] is False
+    verification = result["structured"]["cake_verification"]["verification"]
+    assert verification == "unverified"
+
+
+async def test_without_the_plugin_nothing_is_said_about_cake(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.http_errors = {"/cake/": 404}
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.nodes["rule"].clear()
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "success", result
+    assert result["structured"]["applied"] is True
+    assert len(firewall.rules) == 1
+    assert result["hints"] == []
+
+
+async def test_a_snapshot_without_cake_data_still_restores_the_shaper(
+    firewall: ShaperFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    del store._SNAPSHOT_STORE[snapshot_id]["cake"]
+    firewall.nodes["rule"].clear()
+    firewall.entries[DOWN_ENTRY]["ecn"] = "1"
+    firewall._reload()
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["structured"]["applied"] is True, result
+    assert len(firewall.rules) == 1
+    assert firewall.entries[DOWN_ENTRY]["ecn"] == "1"
+    assert result["structured"]["cake"]["restored"] is False
+
+
+# --- applied is what the kernel runs ------------------------------------------------
+
+
+async def test_a_fallback_after_the_reload_is_not_applied(
+    firewall: ShaperFirewall,
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.module_reason = "dn_cake.ko was built for another kernel"
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "warning"
+    assert result["structured"]["reconfigure_result"] == {"status": "ok"}
+    assert result["structured"]["applied"] is False
+    problems = result["structured"]["cake_verification"]["problems"]
+    assert [p["pipe"] for p in problems] == [PIPE]
+
+
+async def test_an_orphan_still_on_cake_is_not_applied(firewall: ShaperFirewall) -> None:
+    del firewall.entries[DOWN_ENTRY]
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.entries[SECOND_ENTRY] = {**ENTRY_DEFAULTS, "pipe": PIPE}
+    firewall._reload()
+    firewall.kernel_stuck = True
+
+    result = await confirmed(firewall, snapshot_id, remove_orphans=True)
+
+    assert firewall.entries == {}
+    assert result["structured"]["applied"] is False
+
+
+async def test_apply_false_stages_without_a_check(firewall: ShaperFirewall) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    result = await restore(firewall, snapshot_id, apply=False)
+
+    assert result["structured"]["applied"] is False
+    assert "cake_verification" not in result["structured"]
+    assert firewall.shaper.reconfigures == 0
+
+
+# --- sub-tick -------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("then", "now"), [("0", "1"), ("1", "0")])
+async def test_subtick_is_reported_and_not_restored(
+    firewall: ShaperFirewall, then: str, now: str
+) -> None:
+    firewall.general["subtick"] = then
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.general.update(subtick=now, release_us="500", keep_tag="1")
+    firewall._reload()
+    loaded = firewall.fork_loaded
+    assert loaded is (now == "1")
+
+    result = await restore(firewall, snapshot_id)
+
+    assert firewall.general["subtick"] == now
+    assert firewall.fork_loaded is loaded
+    # The others do not decide which module is loaded.
+    assert (firewall.general["release_us"], firewall.general["keep_tag"]) == (
+        "250",
+        "0",
+    )
+    assert result["status"] == "warning"
+    assert result["structured"]["cake"]["not_restored"] == {
+        "subtick": {"snapshot": then == "1", "current": now == "1"}
+    }
+
+
+async def test_the_scope_is_not_restored_either(firewall: ShaperFirewall) -> None:
+    """With sub-tick on and no entry, scope alone decides whether it loads."""
+    firewall.entries.clear()
+    firewall.general.update(subtick="1", subtick_scope="all")
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.general["subtick_scope"] = "cake"
+    firewall._reload()
+    assert firewall.fork_loaded is False
+
+    result = await restore(firewall, snapshot_id)
+
+    assert firewall.fork_loaded is False
+    assert list(result["structured"]["cake"]["not_restored"]) == ["subtick_scope"]
+
+
+async def test_an_entry_that_would_load_the_fork_needs_a_token(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.general["subtick"] = "1"
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.entries.clear()
+    firewall._reload()
+    assert firewall.fork_loaded is False
+
+    plan = await restore(firewall, snapshot_id)
+
+    assert plan["status"] == "confirmation_required"
+    assert plan["structured"]["dummynet_module_change"] == "load"
+    assert plan["structured"]["delete_count"] == 0
+    assert firewall.writes() == []
+
+    result = await confirmed(firewall, snapshot_id)
+
+    assert result["structured"]["applied"] is True, result
+    assert firewall.fork_loaded is True
+    assert result["structured"]["cake"]["dummynet_module_change"] == "load"
+
+
+async def test_removing_the_last_entry_that_needs_the_fork_names_the_unload(
+    firewall: ShaperFirewall,
+) -> None:
+    firewall.general["subtick"] = "1"
+    firewall.entries.clear()
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.entries[SECOND_ENTRY] = {**ENTRY_DEFAULTS, "pipe": PIPE}
+    firewall._reload()
+    assert firewall.fork_loaded is True
+
+    plan = await restore(firewall, snapshot_id, remove_orphans=True)
+
+    assert plan["structured"]["dummynet_module_change"] == "unload"
+
+
+async def test_a_fork_held_after_a_crash_needs_no_token(
+    firewall: ShaperFirewall,
+) -> None:
+    """The reload will not load it, so there is no change to confirm."""
+    firewall.fork_reason, firewall.fork_held = "held after a panic", True
+    firewall.general["subtick"] = "1"
+    firewall._reload()
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "success", result
+
+
+# --- the CAKE tools hand out a snapshot ---------------------------------------------------
+
+
+async def test_every_cake_write_returns_a_snapshot_that_undoes_it(
+    firewall: ShaperFirewall,
+) -> None:
+    before = copy.deepcopy(firewall.entries)
+    updated = await UpdateCakeTool(firewall).execute({"uuid": DOWN_ENTRY, "ecn": True})
+    assert updated["structured"]["previous"]["ecn"] is False
+    assert firewall.entries != before
+    await restore(firewall, updated["snapshot_id"])
+    assert firewall.entries == before
+
+    deleted = await delete(DeleteCakeTool(firewall), DOWN_ENTRY)
+    assert deleted["structured"]["previous"]["uuid"] == DOWN_ENTRY
+    await restore(firewall, deleted["snapshot_id"])
+    assert firewall.entries == before
+
+    settings = await UpdateCakeSettingsTool(firewall).execute({"release_us": 900})
+    assert settings["structured"]["previous"]["release_us"] == 250
+    await restore(firewall, settings["snapshot_id"])
+    assert firewall.general["release_us"] == "250"
+
+    add_second(firewall, entry=False)
+    firewall.rules.clear()
+    created = await CreateCakeTool(firewall).execute({"pipe": SECOND})
+    await confirmed(firewall, created["snapshot_id"], remove_orphans=True)
+    assert firewall.entries == before

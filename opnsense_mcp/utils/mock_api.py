@@ -10,6 +10,8 @@ import uuid
 from pathlib import Path
 from typing import Any
 
+from opnsense_mcp.utils.api import RequestError
+
 logger = logging.getLogger(__name__)
 
 
@@ -492,6 +494,9 @@ class MockOPNsenseClient:
     ) -> dict[str, Any]:
         """Stub for tools that call the real client's request helper."""
         logger.debug("Mock _make_request: %s %s", method, endpoint)
+        if endpoint.startswith("/cake/"):
+            # The mock firewall has no os-cake plugin.
+            raise RequestError("HTTP 404: Endpoint not found")
         payload = kwargs.get("json")
         shaper_resp = self._traffic_shaper_mock(
             method, endpoint, payload=payload if isinstance(payload, dict) else None

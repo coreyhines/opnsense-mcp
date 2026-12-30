@@ -37,8 +37,9 @@ RECONFIGURE = "/cake/service/reconfigure"
 
 
 @pytest.fixture
-def firewall() -> CakeFirewall:
+def firewall(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> CakeFirewall:
     """A firewall with CAKE running on the download pipe."""
+    monkeypatch.setenv("OPNSENSE_BACKUP_DIR", str(tmp_path))
     return CakeFirewall()
 
 
@@ -727,10 +728,11 @@ def test_other_shaper_actions_do_not_touch_the_plugin(firewall: CakeFirewall) ->
 
 
 def test_only_the_cake_module_names_the_cake_api() -> None:
+    """The mock client names it too, to answer that there is no plugin."""
     package = Path(shaper_cake.__file__).parent.parent
     naming = {p.name for p in package.rglob("*.py") if "/cake/" in p.read_text()}
 
-    assert naming == {"shaper_cake.py"}
+    assert naming == {"shaper_cake.py", "mock_api.py"}
 
 
 def test_the_queue_fixture_is_on_the_pipe(firewall: CakeFirewall) -> None:
