@@ -187,8 +187,6 @@ The development configuration includes:
 - **Debug Mode**: Enhanced logging and error reporting
 - **Hot Reload**: Automatic server restart when code changes are detected
 - **Mock API**: Use mock data instead of a real OPNsense firewall for testing
-- **Extended Authentication**: Longer token expiration for convenience
-- **Test Credentials**: Admin/dev users with plaintext passwords for easy development
 
 ## Tips for IDE Usage
 
@@ -233,16 +231,6 @@ The development configuration includes:
 - `max_retries`: Maximum number of API request retries (default: 3)
 - `verify_ssl`: Verify SSL certificates (default: false)
 
-#### Auth Section
-
-- `enabled`: Enable authentication (default: true)
-- `token_expire_minutes`: JWT token expiration time in minutes (default: 60)
-- `secret_key`: Secret key for JWT token signing
-- `users`: User credentials
-  - Username as key
-    - `password_hash`: Bcrypt-hashed password
-    - `disabled`: Whether the user is disabled
-
 #### Tools Section
 
 - `enabled`: List of enabled tool modules
@@ -261,7 +249,7 @@ The development configuration includes:
 ## Security Notes
 
 1. Replace the example API key and secret with your actual OPNsense API credentials
-2. Generate a secure random string for `auth.secret_key` (e.g.,
-   `openssl rand -hex 32`)
-3. Create secure passwords for users and hash them with bcrypt
-4. Enable SSL in production environments
+2. For an HTTP transport, set `MCP_SECRET_KEY` to a random string (e.g.,
+   `openssl rand -hex 32`). It is the only caller check; there are no users or
+   passwords. See [`deploy/README.md`](../deploy/README.md#who-authorizes-callers)
+3. Enable SSL in production environments

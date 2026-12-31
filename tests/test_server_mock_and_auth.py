@@ -7,9 +7,12 @@ secret or a request with no bearer token.
 
 from __future__ import annotations
 
+import asyncio
 import json
+import re
+import subprocess
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import pytest
 
@@ -17,6 +20,9 @@ import main as entry
 from opnsense_mcp import fastmcp_server, server
 from opnsense_mcp.tools.system import SystemTool
 from opnsense_mcp.utils.mock_api import MockOPNsenseClient
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
 
 SECRET = "s3cret-for-tests-only-0123456789abcdef"  # pragma: allowlist secret
 LIVE_CREDS = {
@@ -145,6 +151,85 @@ def test_http_refuses_unusable_secret(
         entry.build_http_server()
 
 
+def test_http_refuses_every_secret_in_the_docs(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A template value copied as is, commented out or not, must not start."""
+    root = Path(server.__file__).parent.parent
+    listed = subprocess.run(
+        ["git", "-C", str(root), "ls-files", "*.md", "*.example*"],
+        capture_output=True,
+        text=True,
+        check=True,
+    ).stdout.splitlines()
+    values = {
+        value
+        for name in listed
+        for value in re.findall(
+            r"^[#\s]*(?:export\s+)?MCP_SECRET_KEY=(\S*)",
+            (root / name).read_text(),
+            re.M,
+        )
+    }
+    # Known to be there; if not, the pattern no longer finds them.
+    assert {"", "<long-random-secret>"} <= values
+    for value in values:
+        monkeypatch.setenv("MCP_SECRET_KEY", value)
+        with pytest.raises(SystemExit):
+            entry.build_http_server()
+
+
+# From the git history of the docs, examples and defaults. Spelled out, so that
+# dropping one from PLACEHOLDER_SECRETS fails here.
+PUBLISHED_EXAMPLES = (
+    "...",
+    "<long-random-secret>",
+    "change-me-long-random",
+    "development-secret-key",
+    "replace_me",
+    "your-secret",
+    "your-secret-key-here",
+    "your_jwt_secret_key",
+    "your_jwt_secret_key_here",
+)
+
+
+@pytest.mark.parametrize("value", PUBLISHED_EXAMPLES)
+@pytest.mark.parametrize("form", ["{}", '"{}"', "'{}'", " {} "])
+def test_http_refuses_every_published_example_value(
+    monkeypatch: pytest.MonkeyPatch, value: str, form: str
+) -> None:
+    """Case and one pair of quotes do not turn an example into a secret."""
+    for spelling in (value, value.upper()):
+        monkeypatch.setenv("MCP_SECRET_KEY", form.format(spelling))
+        with pytest.raises(SystemExit):
+            entry.build_http_server()
+
+
+@pytest.mark.parametrize("value", ['""', "''", '" "'])
+def test_http_refuses_a_quoted_blank_secret(
+    monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    """Quotes around nothing are still nothing."""
+    monkeypatch.setenv("MCP_SECRET_KEY", value)
+    with pytest.raises(SystemExit):
+        entry.build_http_server()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("secret", ["Qm7XkP2vRt9LwZ4", '"Qm7XkP2vRt9LwZ4"'])
+async def test_a_real_secret_is_used_unchanged(
+    monkeypatch: pytest.MonkeyPatch, secret: str
+) -> None:
+    """The lenient comparison is for examples only, not for callers."""
+    monkeypatch.setenv("MCP_SECRET_KEY", secret)
+    verifier = server.http_auth_from_env()
+    assert await verifier.verify_token(secret) is not None
+    bare = secret.strip('"')
+    for other in {secret.lower(), secret.upper(), bare, f'"{bare}"'} - {secret}:
+        assert await verifier.verify_token(other) is None
+
+
 def test_http_refuses_unset_secret(monkeypatch: pytest.MonkeyPatch) -> None:
     """main.py used to default the secret; nothing may default it now."""
     monkeypatch.delenv("MCP_SECRET_KEY")
@@ -216,3 +301,59 @@ async def test_http_accepts_the_secret() -> None:
     )
     assert reply.status_code == 200
     assert json.loads(reply.text)["result"]["supportedVersions"] == ["2026-07-28"]
+
+
+# --- #34: the server, not the proxy, authorizes callers --------------------
+
+
+def _probes(routes: Any, prefix: str = "") -> Iterator[tuple[str, str]]:
+    """Yield method and path for every route, mounted sub-apps included."""
+    for route in routes:
+        path = f"{prefix}{route.path}"
+        # A Mount has no methods of its own, takes any, and sits below "/".
+        methods = getattr(route, "methods", None)
+        for method in methods or ("GET", "POST"):
+            yield method, path if methods else f"{path}/"
+        yield from _probes(getattr(route, "routes", None) or [], path)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["streamable-http", "http", "sse"])
+async def test_every_route_needs_the_secret(transport: str) -> None:
+    """Walk the route table that build_http_server() yields.
+
+    A route meant to be public has to be exempted here on purpose, together
+    with "Who authorizes callers" in deploy/README.md. Not covered: routes
+    inside a mounted app that hides its route table, and routes added after
+    build_http_server() returns.
+    """
+    import httpx2 as hx
+
+    app = entry.build_http_server().http_app(transport=transport)
+    assert app.routes
+    async with (
+        app.router.lifespan_context(app),
+        hx.AsyncClient(
+            transport=hx.ASGITransport(app=app), base_url="http://t"
+        ) as client,
+    ):
+        for method, path in _probes(app.routes):
+            # An open event stream never ends; fail on it, do not hang.
+            reply = await asyncio.wait_for(client.request(method, path), 10)
+            assert reply.status_code == 401, f"{method} {path}"
+
+
+@pytest.mark.parametrize("transport", ["streamable-http", "http", "sse"])
+def test_main_serves_http_with_the_secret_check(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """What main() runs is the server with the verifier, on each transport."""
+    served: list[Any] = []
+    monkeypatch.setattr(
+        "fastmcp.FastMCP.run",
+        lambda self, **kw: served.append((kw["transport"], type(self.auth))),
+    )
+    monkeypatch.setattr(entry, "setup_logging", lambda *_a: None)
+    monkeypatch.setattr("sys.argv", ["main.py", "--transport", transport])
+    entry.main()
+    assert served == [(transport, server.SharedSecretVerifier)]

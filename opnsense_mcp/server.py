@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""OPNsense MCP Server - Main entry point for the MCP server."""
+"""OPNsense MCP Server - Main entry point for the MCP server.
+
+Who may call it: over HTTP the server itself checks one shared bearer token,
+MCP_SECRET_KEY (`http_auth_from_env`, wired up in main.py). Caddy only
+terminates TLS. Whoever holds the token can use every tool, writes included;
+callers are not told apart. Over stdio there is no check: the process that
+started the server is the caller. See "Who authorizes callers" in
+deploy/README.md.
+"""
 
 from __future__ import annotations
 
@@ -174,10 +182,33 @@ CREDENTIAL_VARS = ("OPNSENSE_FIREWALL_HOST", "OPNSENSE_API_KEY", "OPNSENSE_API_S
 SECRET_VAR = "MCP_SECRET_KEY"  # nosec B105 — env var name, not a value
 
 # Values that shipped in examples or as a hardcoded default. A server started
-# with one of these is as open as one started with none.
+# with one of these is as open as one started with none. Keep old ones, and
+# write them in lower case: is_placeholder_secret() compares that way.
 PLACEHOLDER_SECRETS = frozenset(
-    {"change-me-long-random", "replace_me", "development-secret-key"}
+    {
+        "...",
+        "<long-random-secret>",
+        "change-me-long-random",
+        "development-secret-key",
+        "replace_me",
+        "your-secret",
+        "your-secret-key-here",
+        "your_jwt_secret_key",
+        "your_jwt_secret_key_here",
+    }
 )
+
+
+def is_placeholder_secret(secret: str) -> bool:
+    """Return True when *secret* is blank or a published example value.
+
+    Case and one pair of surrounding quotes are ignored for this comparison
+    only, not for the secret that callers must send.
+    """
+    value = secret.strip()
+    if len(value) >= 2 and value[0] == value[-1] and value[0] in "\"'":
+        value = value[1:-1].strip()
+    return not value or value.lower() in PLACEHOLDER_SECRETS
 
 
 def missing_credentials() -> list[str]:
@@ -235,7 +266,7 @@ def http_auth_from_env() -> SharedSecretVerifier:
 
     """
     secret = os.getenv(SECRET_VAR, "").strip()
-    if not secret or secret in PLACEHOLDER_SECRETS:
+    if is_placeholder_secret(secret):
         raise SystemExit(
             f"Refusing to start an HTTP transport: {SECRET_VAR} is unset or a "
             "placeholder. Set it to a long random value; clients send it as "
