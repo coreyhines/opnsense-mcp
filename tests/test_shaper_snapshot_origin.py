@@ -270,6 +270,7 @@ async def test_a_damaged_origin_is_a_damaged_snapshot(
         {"macaddr": None, "macaddr_hw": None},
         # A spoofed address, and a driver that does not tell the real one.
         {"config": {"spoofmac": "52:54:00:e8:56:6a"}},
+        {"config": {"spoofmac": "x"}, "macaddr_hw": "52:54:00:E8:56:6A"},
     ],
 )
 async def test_an_address_that_identifies_nothing_is_not_used(

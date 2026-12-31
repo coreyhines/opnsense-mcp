@@ -32,7 +32,8 @@ def _hides_its_address(row: dict[str, Any]) -> bool:
     """Whether the card has a spoofed address and does not tell the real one."""
     config = row.get("config")
     spoofed = isinstance(config, dict) and config.get("spoofmac")
-    return bool(spoofed) and row.get("macaddr_hw") in (None, "", row.get("macaddr"))
+    hardware = str(row.get("macaddr_hw") or "").lower()
+    return bool(spoofed) and hardware in ("", str(row.get("macaddr")).lower())
 
 
 async def read_cards(client: Any) -> set[str]:
