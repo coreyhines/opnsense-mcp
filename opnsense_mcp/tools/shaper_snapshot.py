@@ -8,7 +8,12 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.utils.api import APIError
-from opnsense_mcp.utils.firewall_identity import OTHER, UNKNOWN, snapshot_origin
+from opnsense_mcp.utils.firewall_identity import (
+    OTHER,
+    UNKNOWN,
+    read_cards,
+    snapshot_origin,
+)
 from opnsense_mcp.utils.shaper_cake import CakeError
 from opnsense_mcp.utils.shaper_cake_restore import CakePlan, plan_cake_restore
 from opnsense_mcp.utils.shaper_mutation import (
@@ -140,15 +145,22 @@ class RestoreShaperSnapshotTool:
     def __init__(self, client: ClientT) -> None:
         self.client = client
 
-    async def _origin(self, snap: dict[str, Any]) -> tuple[str, list[str]]:
-        """Whether *snap* is of this firewall, and what to say when not known."""
-        origin, reason = await snapshot_origin(self.client, snap)
+    async def _origin(
+        self, snap: dict[str, Any]
+    ) -> tuple[str, list[str], set[str] | None]:
+        """Whether *snap* is of this firewall, and what to say when not known.
+
+        Third are the network cards, or None when the snapshot records none.
+        """
+        cards = await read_cards(self.client) if snap.get("firewall") else None
+        origin, reason = snapshot_origin(snap, cards or set())
         if origin != UNKNOWN:
-            return origin, []
-        return origin, [
+            return origin, [], cards
+        hints = [
             f"Which firewall snapshot {snap['snapshot_id']} came from could not be "
             f"checked: {reason}."
         ]
+        return origin, hints, cards
 
     async def _plan(
         self,
@@ -286,7 +298,7 @@ class RestoreShaperSnapshotTool:
                 structured={"error": "snapshot not found", "snapshot_id": snapshot_id},
                 summary=f"**Error:** Snapshot `{snapshot_id}` not found.",
             )
-        origin, origin_hints = await self._origin(snap)
+        origin, origin_hints, cards = await self._origin(snap)
         if origin == OTHER:
             return _other_firewall(snapshot_id)
         plan = await self._plan(
@@ -300,15 +312,16 @@ class RestoreShaperSnapshotTool:
                 plan["hints"] = [*origin_hints, *plan.get("hints", [])]
             return plan
         orphans, cake = plan
+        if origin == UNKNOWN:
+            # One lost answer must not be what lets another firewall through.
+            origin, origin_hints, cards = await self._origin(snap)
+            if origin == OTHER:
+                return _other_firewall(snapshot_id)
         pre_restore_id = await capture_pre_mutation_snapshot(
             self.client,
             description=f"Before restore snapshot {snapshot_id}",
+            cards=cards,
         )
-        if origin == UNKNOWN:
-            # One lost answer must not be what lets another firewall through.
-            origin, origin_hints = await self._origin(snap)
-            if origin == OTHER:
-                return _other_firewall(snapshot_id)
         results: list[dict[str, Any]] = []
         try:
             results, resource_updates = await apply_snapshot_restore(

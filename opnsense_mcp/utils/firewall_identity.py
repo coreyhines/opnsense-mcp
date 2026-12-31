@@ -28,46 +28,44 @@ UNKNOWN = "unknown"
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 
 
-def _card_address(row: Any) -> str:
-    """The hardware address of a network card, or "" when *row* has none to use."""
-    if not isinstance(row, dict) or row.get("is_physical") is not True:
-        return ""
-    current = str(row.get("macaddr") or "").lower()
-    hardware = str(row.get("macaddr_hw") or current).lower()
+def _hides_its_address(row: dict[str, Any]) -> bool:
+    """Whether the card has a spoofed address and does not tell the real one."""
     config = row.get("config")
     spoofed = isinstance(config, dict) and config.get("spoofmac")
-    # Not every driver reports the address below a spoofed one, and a spoofed
-    # address is a setting that can change or be copied.
-    if spoofed and hardware == current:
-        return ""
-    if not _MAC.fullmatch(hardware) or hardware == "00:00:00:00:00:00":
-        return ""
-    return hardware
+    return bool(spoofed) and row.get("macaddr_hw") in (None, "", row.get("macaddr"))
 
 
 async def read_cards(client: Any) -> set[str]:
     """The hardware addresses of the firewall's network cards.
 
-    Empty when they cannot be read: neither a write that takes a snapshot nor a
-    restore may fail over this.
+    Empty when they cannot all be read, since the one left out may be the only
+    one that is still the same. Neither a write that takes a snapshot nor a
+    restore may fail over this, so nothing is raised.
     """
     try:
         answer = await client._make_request("GET", INTERFACES)
     except (APIError, TimeoutError, ValueError):
         return set()
     rows = answer.get("rows") if isinstance(answer, dict) else None
-    # Part of the list could miss the one card that is still the same.
     if not isinstance(rows, list) or str(answer.get("total")) != str(len(rows)):
         return set()
-    return {address for row in rows if (address := _card_address(row))}
+    physical = [
+        row for row in rows if isinstance(row, dict) and row.get("is_physical") is True
+    ]
+    if any(_hides_its_address(row) for row in physical):
+        return set()
+    found = {
+        str(row.get("macaddr_hw") or row.get("macaddr") or "").lower()
+        for row in physical
+    }
+    return {card for card in found if _MAC.fullmatch(card)} - {"00:00:00:00:00:00"}
 
 
-async def snapshot_origin(client: Any, snapshot: dict[str, Any]) -> tuple[str, str]:
-    """Whether *snapshot* is of this firewall, and why when that is not known."""
+def snapshot_origin(snapshot: dict[str, Any], cards: set[str]) -> tuple[str, str]:
+    """Whether *snapshot* is of the firewall with *cards*, and why if not known."""
     recorded = snapshot.get("firewall")
     if not recorded:
         return UNKNOWN, "the snapshot does not record it"
-    cards = await read_cards(client)
     if not cards:
         return UNKNOWN, "the network cards of this firewall could not be read"
     if set(recorded).isdisjoint(card_marks(snapshot["snapshot_id"], cards)):

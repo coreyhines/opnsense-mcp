@@ -533,9 +533,9 @@ refused with `error_code: other_firewall`, before anything is written. The host
 name and address play no part, and one card in common is enough. After all cards
 were replaced, or in a new machine with the old configuration, older snapshots are
 refused too. `snapshot_origin` in the answer is `this_firewall`, `other_firewall`,
-or `unknown`: for a snapshot taken before this was recorded, or when the API user lacks
-the `Status: Interfaces` privilege. With `unknown` the restore goes on, and a hint
-says why it is not known.
+or `unknown`: for a snapshot taken before this was recorded, or when the cards
+cannot be read, for example without the `Status: Interfaces` privilege. With
+`unknown` the restore goes on, and a hint says why it is not known.
 
 A restore puts a deleted pipe, queue or rule back under its old uuid. It also gets
 its old number, unless another object got that number since; then it gets a free

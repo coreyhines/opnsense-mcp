@@ -215,12 +215,15 @@ async def test_one_lost_answer_does_not_let_another_firewall_through(
 
     other = LosesOne()
     other.interfaces = other_firewall().interfaces
+    stored = store.list_snapshots()
 
     result = await restore(other, snapshot_id, remove_orphans=remove_orphans)
 
     assert other.lost
     assert result["structured"]["error_code"] == "other_firewall"
     assert other.writes() == []
+    # A new snapshot could push the oldest out of the store.
+    assert store.list_snapshots() == stored
 
 
 async def test_no_card_address_is_stored_or_answered(
@@ -295,3 +298,20 @@ async def test_an_unexpected_answer_is_no_cards(answer: object) -> None:
             return answer
 
     assert await read_cards(Client()) == set()
+
+
+async def test_a_card_that_hides_its_address_leaves_the_origin_open(
+    firewall: ShaperFirewall,
+) -> None:
+    """One card replaced, and the other spoofed without telling its real address."""
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    _one_card_replaced(firewall.interfaces)
+    spoofed = "02:00:00:00:00:01"
+    firewall.interfaces[1].update(
+        macaddr=spoofed, macaddr_hw=spoofed, config={"spoofmac": spoofed}
+    )
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "success", result
+    assert result["structured"]["snapshot_origin"] == "unknown"
