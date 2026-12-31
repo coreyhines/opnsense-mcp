@@ -8,6 +8,7 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.utils.api import APIError
+from opnsense_mcp.utils.firewall_identity import OTHER, UNKNOWN, snapshot_origin
 from opnsense_mcp.utils.shaper_cake import CakeError
 from opnsense_mcp.utils.shaper_cake_restore import CakePlan, plan_cake_restore
 from opnsense_mcp.utils.shaper_mutation import (
@@ -253,12 +254,43 @@ class RestoreShaperSnapshotTool:
                 structured={"error": "snapshot not found", "snapshot_id": snapshot_id},
                 summary=f"**Error:** Snapshot `{snapshot_id}` not found.",
             )
+        origin, unknown_because = await snapshot_origin(self.client, snap)
+        if origin == OTHER:
+            error = (
+                f"snapshot {snapshot_id} is of another firewall: this one has none "
+                "of the network cards it records"
+            )
+            return make_tool_response(
+                status=TOOL_STATUS_ERROR,
+                structured={
+                    "error": error,
+                    "error_code": "other_firewall",
+                    "snapshot_id": snapshot_id,
+                    "snapshot_origin": origin,
+                    "applied": False,
+                },
+                summary=(
+                    f"**Error:** {error}. Nothing was changed. A firewall whose "
+                    "cards were all replaced since counts as another one."
+                ),
+            )
+        origin_hints = (
+            [
+                f"Which firewall snapshot {snapshot_id} came from is unknown: "
+                f"{unknown_because}."
+            ]
+            if origin == UNKNOWN
+            else []
+        )
         plan = await self._plan(
             snap,
             remove_orphans=remove_orphans,
             confirm=str(params.get("confirm") or "").strip(),
         )
         if isinstance(plan, dict):
+            plan["structured"]["snapshot_origin"] = origin
+            if origin_hints:
+                plan["hints"] = [*origin_hints, *plan.get("hints", [])]
             return plan
         orphans, cake = plan
         pre_restore_id = await capture_pre_mutation_snapshot(
@@ -300,6 +332,7 @@ class RestoreShaperSnapshotTool:
                 structured={
                     "error": str(exc),
                     "partial_results": results,
+                    "snapshot_origin": origin,
                     "applied": False,
                     "pending_changes": pending,
                     **cake.module.fields(),
@@ -322,6 +355,7 @@ class RestoreShaperSnapshotTool:
             "steps": len(results),
             "results": results,
             "restored_from": snapshot_id,
+            "snapshot_origin": origin,
             "pre_restore_snapshot_id": pre_restore_id,
             "remove_orphans": remove_orphans,
             "orphans_removed": orphan_count,
@@ -338,7 +372,7 @@ class RestoreShaperSnapshotTool:
         summary += ")."
         beside, not_live = await beside_snapshot(self.client, snap)
         structured |= beside
-        hints = cake.hints()
+        hints = [*origin_hints, *cake.hints()]
         summary += "".join(f" {hint}" for hint in hints)
         # A delete leaves its dummynet pipe running after reconfigure, so a
         # restore that removed anything is checked against the kernel before

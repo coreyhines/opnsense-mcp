@@ -206,6 +206,8 @@ class FakeFirewall:
         parts = endpoint.strip("/").split("/")
         if parts[0] == "cake":
             raise RequestError("HTTP 404: Endpoint not found")
+        if "interfaces" in parts:
+            return {"total": 0, "rowCount": 0, "rows": []}
         if parts[1] == "service":
             self.reconfigures += parts[2] == "reconfigure"
             if parts[2] == "statistics":

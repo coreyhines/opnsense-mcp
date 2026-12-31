@@ -5,12 +5,14 @@ A snapshot is one JSON file in ``shaper-snapshots`` under
 directory it is kept in memory, and :func:`snapshot_notes` says so for the
 answer that hands out its id. The newest ``MAX_SNAPSHOTS`` are kept.
 
-A snapshot holds the firewall's rules, addresses included, but no secrets.
+A snapshot holds the firewall's rules, addresses included, but no secrets. Its
+``firewall`` says which one it is of, see :mod:`~opnsense_mcp.utils.firewall_identity`.
 """
 
 from __future__ import annotations
 
 import copy
+import hashlib
 import json
 import logging
 import os
@@ -112,6 +114,18 @@ def _cake_is_whole(cake: Any) -> bool:
     )
 
 
+def card_marks(snapshot_id: str, cards: set[str]) -> list[str]:
+    """What the snapshot stores of *cards*."""
+    return sorted(
+        hashlib.sha256(f"{snapshot_id} {card}".encode()).hexdigest() for card in cards
+    )
+
+
+def _is_marks(firewall: Any) -> bool:
+    """Whether *firewall* is a list of hashes."""
+    return isinstance(firewall, list) and all(isinstance(m, str) for m in firewall)
+
+
 def _load(snapshot_id: str) -> dict[str, Any] | None:
     """Read a snapshot file, or None when there is none.
 
@@ -136,6 +150,7 @@ def _load(snapshot_id: str) -> dict[str, Any] | None:
         or snapshot.get("snapshot_id") != snapshot_id
         or not all(isinstance(snapshot.get(key), list) for key in _ROW_LISTS)
         or not _cake_is_whole(snapshot.get("cake", {}))
+        or not _is_marks(snapshot.get("firewall", []))
     ):
         raise SnapshotError(f"snapshot {snapshot_id} is damaged: parts are missing")
     return snapshot
@@ -149,11 +164,13 @@ def capture_snapshot(
     timestamp: str | None = None,
     description: str = "",
     cake: dict[str, Any] | None = None,
+    cards: set[str] | None = None,
 ) -> str:
     """Store a full shaper snapshot and return its unique id.
 
     *cake* is ``{"availability", "reason", "general", "entries"}``, with the
-    last two only when CAKE was read.
+    last two only when CAKE was read. *cards* are the hardware addresses of the
+    firewall's network cards, empty when they could not be read.
     """
     snapshot_id = str(uuid.uuid4())
     snapshot = {
@@ -167,6 +184,8 @@ def capture_snapshot(
     }
     if cake is not None:
         snapshot["cake"] = copy.deepcopy(cake)
+    if cards:
+        snapshot["firewall"] = card_marks(snapshot_id, cards)
     _SNAPSHOT_STORE[snapshot_id] = snapshot
     _NOT_PERSISTED[snapshot_id] = _persist(snapshot)
     while len(_SNAPSHOT_STORE) > MAX_SNAPSHOTS:
