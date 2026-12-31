@@ -116,7 +116,6 @@ if [ -n "${VIRTUAL_ENV:-}" ]; then
                 "ruamel.yaml>=0.17.0" \
                 "python-multipart>=0.0.6" \
                 "typing-extensions>=4.0.0" \
-                "passlib[bcrypt]>=1.7.4" \
                 "paramiko>=3.0.0"
         fi
     fi
