@@ -152,7 +152,11 @@ class RestoreShaperSnapshotTool:
 
         Third are the network cards, or None when the snapshot records none.
         """
-        cards = await read_cards(self.client) if snap.get("firewall") else None
+        cards = None
+        if snap.get("firewall"):
+            # One lost answer must not be what lets another firewall through, nor
+            # what hands out a confirm token for it.
+            cards = await read_cards(self.client) or await read_cards(self.client)
         origin, reason = snapshot_origin(snap, cards or set())
         if origin != UNKNOWN:
             return origin, [], cards
@@ -312,11 +316,6 @@ class RestoreShaperSnapshotTool:
                 plan["hints"] = [*origin_hints, *plan.get("hints", [])]
             return plan
         orphans, cake = plan
-        if origin == UNKNOWN:
-            # One lost answer must not be what lets another firewall through.
-            origin, origin_hints, cards = await self._origin(snap)
-            if origin == OTHER:
-                return _other_firewall(snapshot_id)
         pre_restore_id = await capture_pre_mutation_snapshot(
             self.client,
             description=f"Before restore snapshot {snapshot_id}",

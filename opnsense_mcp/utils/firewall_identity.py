@@ -3,11 +3,13 @@
 A host name or address will not do: one firewall can be reached under several,
 and two can share the default name. The hardware addresses of the cards stay
 through an upgrade, a rename and a restored configuration. One card in common is
-enough, so that a card can be replaced or added.
+enough, so that a card can be replaced or added. A cloned virtual machine that
+kept its addresses passes as the same firewall.
 
 A snapshot keeps a hash per card, salted with its own id, as the addresses
 themselves were not in it before. That hides them from a reader's eye, not from
-someone who tries every address. They are never logged or put in an answer.
+someone who tries every address: the salt is in the same file, and a known vendor
+leaves 2^24 to try. They are never logged or put in an answer.
 """
 
 from __future__ import annotations
@@ -28,6 +30,21 @@ UNKNOWN = "unknown"
 _MAC = re.compile(r"[0-9a-f]{2}(:[0-9a-f]{2}){5}")
 
 
+# Software adapters that OPNsense does not list as virtual. ZeroTier makes its
+# address from its own identity, which can move to other hardware, and epair from
+# the host id or at random.
+_SOFTWARE = ("zt", "epair")
+
+
+def _is_card(row: Any) -> bool:
+    """Whether *row* of the interface list is a network card."""
+    return (
+        isinstance(row, dict)
+        and row.get("is_physical") is True
+        and not str(row.get("device") or "").startswith(_SOFTWARE)
+    )
+
+
 def _hides_its_address(row: dict[str, Any]) -> bool:
     """Whether the card has a spoofed address and does not tell the real one."""
     config = row.get("config")
@@ -39,9 +56,11 @@ def _hides_its_address(row: dict[str, Any]) -> bool:
 async def read_cards(client: Any) -> set[str]:
     """The hardware addresses of the firewall's network cards.
 
-    Empty when they cannot all be read, since the one left out may be the only
-    one that is still the same. Neither a write that takes a snapshot nor a
-    restore may fail over this, so nothing is raised.
+    Empty when the list is incomplete or a card hides its address behind a spoofed
+    one, since the one left out may be the only one that is still the same. The
+    exception is a device without a usable address: it is skipped, because
+    OPNsense also calls some devices physical that never have one. Neither a write
+    that takes a snapshot nor a restore may fail over this, so nothing is raised.
     """
     try:
         answer = await client._make_request("GET", INTERFACES)
@@ -50,14 +69,11 @@ async def read_cards(client: Any) -> set[str]:
     rows = answer.get("rows") if isinstance(answer, dict) else None
     if not isinstance(rows, list) or str(answer.get("total")) != str(len(rows)):
         return set()
-    physical = [
-        row for row in rows if isinstance(row, dict) and row.get("is_physical") is True
-    ]
-    if any(_hides_its_address(row) for row in physical):
+    listed = [row for row in rows if _is_card(row)]
+    if any(_hides_its_address(row) for row in listed):
         return set()
     found = {
-        str(row.get("macaddr_hw") or row.get("macaddr") or "").lower()
-        for row in physical
+        str(row.get("macaddr_hw") or row.get("macaddr") or "").lower() for row in listed
     }
     return {card for card in found if _MAC.fullmatch(card)} - {"00:00:00:00:00:00"}
 

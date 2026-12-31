@@ -21,6 +21,7 @@ from opnsense_mcp.utils.firewall_identity import INTERFACES, read_cards
 from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
 from tests.cake_firewall import INTERFACE_ROWS
 from tests.shaper_firewall import ShaperFirewall
+from tests.test_shaper_write_fields import PIPE
 
 if TYPE_CHECKING:
     from collections.abc import Callable
@@ -215,15 +216,106 @@ async def test_one_lost_answer_does_not_let_another_firewall_through(
 
     other = LosesOne()
     other.interfaces = other_firewall().interfaces
+    # An object that the snapshot lacks, so that a deletion plan is due.
+    other.pipes["orphan"] = {**other.pipes[PIPE], "number": "10007"}
     stored = store.list_snapshots()
 
     result = await restore(other, snapshot_id, remove_orphans=remove_orphans)
 
     assert other.lost
     assert result["structured"]["error_code"] == "other_firewall"
+    assert "confirm_token" not in result
+    assert "deletion_plan" not in result["structured"]
     assert other.writes() == []
     # A new snapshot could push the oldest out of the store.
     assert store.list_snapshots() == stored
+
+
+async def test_cards_that_stay_unreadable_do_not_stop_a_restore(
+    firewall: ShaperFirewall,
+) -> None:
+    """By design also on another firewall: nothing there says that it is one."""
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    other = other_firewall()
+    other.http_errors["/api/interfaces/"] = 403
+
+    result = await restore(other, snapshot_id)
+
+    assert result["status"] == "success", result
+    assert result["structured"]["snapshot_origin"] == "unknown"
+    assert any(snapshot_id in hint for hint in result["hints"])
+
+
+async def test_a_write_says_when_its_snapshot_has_no_origin(
+    firewall: ShaperFirewall,
+) -> None:
+    known = await AddShaperPipeTool(firewall).execute(NEW_PIPE)
+    firewall.http_errors["/api/interfaces/"] = 403
+    unknown = await AddShaperPipeTool(firewall).execute(NEW_PIPE)
+
+    assert not [hint for hint in known["hints"] if known["snapshot_id"] in hint]
+    assert len([h for h in unknown["hints"] if unknown["snapshot_id"] in h]) == 1
+    assert unknown["snapshot_persisted"] is True
+
+
+@pytest.mark.parametrize(
+    ("hardware", "origin"),
+    [("52:54:00:e8:56:6a", "this_firewall"), ("02:00:00:00:00:01", "unknown")],
+)
+async def test_spoofing_turned_off_after_the_snapshot(
+    firewall: ShaperFirewall, hardware: str, origin: str
+) -> None:
+    """With and without a driver that tells the address below the spoofed one."""
+    rows = copy.deepcopy(firewall.interfaces)
+    firewall.interfaces[0].update(
+        macaddr="02:00:00:00:00:01",
+        macaddr_hw=hardware,
+        config={"spoofmac": "02:00:00:00:00:01"},
+    )
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    firewall.interfaces = rows
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "success", result
+    assert result["structured"]["snapshot_origin"] == origin
+
+
+async def test_members_of_a_lagg_count_by_their_own_address(
+    firewall: ShaperFirewall,
+) -> None:
+    """The members show the address of the LAGG, which is no card itself."""
+    shared = "02:00:00:00:00:02"
+    own = {row["macaddr_hw"] for row in firewall.interfaces[:2]}
+    for row in firewall.interfaces[:2]:
+        row["macaddr"] = shared
+    firewall.interfaces.append(
+        {
+            "device": "lagg0",
+            "is_physical": False,
+            "macaddr": shared,
+            "macaddr_hw": shared,
+        }
+    )
+
+    assert await read_cards(firewall) == own
+
+
+@pytest.mark.parametrize("device", ["ztabc123def", "epair0a"])
+async def test_a_software_adapter_is_no_card(
+    firewall: ShaperFirewall, device: str
+) -> None:
+    """OPNsense calls these physical, but their address can move or be drawn anew."""
+    adapter = {**INTERFACE_ROWS[0], "device": device, "macaddr": "02:00:00:00:00:03"}
+    adapter["macaddr_hw"] = adapter["macaddr"]
+    firewall.interfaces.append(adapter)
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    other = other_firewall()
+    other.interfaces.append(adapter)
+
+    result = await restore(other, snapshot_id)
+
+    assert result["structured"]["error_code"] == "other_firewall"
 
 
 async def test_no_card_address_is_stored_or_answered(

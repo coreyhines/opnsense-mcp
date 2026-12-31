@@ -232,6 +232,12 @@ def snapshot_notes(snapshot_id: str) -> tuple[bool | None, list[str]]:
             f"Snapshot {snapshot_id} holds no CAKE settings, so restoring it "
             f"leaves CAKE alone: {cake.get('reason')}"
         )
+    if not snapshot.get("firewall"):
+        notes.append(
+            f"Snapshot {snapshot_id} does not say which firewall it is of, as the "
+            "network cards could not be read. Restoring it onto another one would "
+            "not be refused."
+        )
     return not reason, notes
 
 
