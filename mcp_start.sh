@@ -103,20 +103,9 @@ if [ -n "${VIRTUAL_ENV:-}" ]; then
             echo "requirements.txt not in image; pip install from pyproject.toml..." >&2
             "$PY" -m pip install --no-cache-dir "$SCRIPT_DIR"
         else
-            echo "No requirements.txt or pyproject.toml; installing minimal runtime pins..." >&2
-            "$PY" -m pip install --no-cache-dir \
-                "pydantic>=2.0.0" \
-                "requests>=2.31.0" \
-                "httpx>=0.24.0" \
-                "python-dotenv>=1.0.0" \
-                "fastmcp>=0.1.0" \
-                "pyyaml>=6.0.0" \
-                "fastapi>=0.100.0" \
-                "uvicorn>=0.24.0" \
-                "ruamel.yaml>=0.17.0" \
-                "python-multipart>=0.0.6" \
-                "typing-extensions>=4.0.0" \
-                "paramiko>=3.0.0"
+            echo "error: cannot install dependencies: neither requirements.txt nor pyproject.toml is in $SCRIPT_DIR" >&2
+            echo "Restore them (use a full checkout), or install the dependencies into $VIRTUAL_ENV first." >&2
+            exit 1
         fi
     fi
 fi
