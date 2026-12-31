@@ -82,6 +82,28 @@ def _check_orphan_token(
     return ""
 
 
+def _other_firewall(snapshot_id: str) -> dict[str, Any]:
+    """The refusal of a snapshot that another firewall's settings are in."""
+    error = (
+        f"snapshot {snapshot_id} is of another firewall: this one has none of the "
+        "network cards it records"
+    )
+    return make_tool_response(
+        status=TOOL_STATUS_ERROR,
+        structured={
+            "error": error,
+            "error_code": "other_firewall",
+            "snapshot_id": snapshot_id,
+            "snapshot_origin": OTHER,
+            "applied": False,
+        },
+        summary=(
+            f"**Error:** {error}. Nothing was changed. A firewall whose cards were "
+            "all replaced since counts as another one."
+        ),
+    )
+
+
 class RestoreShaperSnapshotTool:
     """Replay a captured shaper snapshot, recreating objects deleted since."""
 
@@ -117,6 +139,16 @@ class RestoreShaperSnapshotTool:
 
     def __init__(self, client: ClientT) -> None:
         self.client = client
+
+    async def _origin(self, snap: dict[str, Any]) -> tuple[str, list[str]]:
+        """Whether *snap* is of this firewall, and what to say when not known."""
+        origin, reason = await snapshot_origin(self.client, snap)
+        if origin != UNKNOWN:
+            return origin, []
+        return origin, [
+            f"Which firewall snapshot {snap['snapshot_id']} came from could not be "
+            f"checked: {reason}."
+        ]
 
     async def _plan(
         self,
@@ -254,34 +286,9 @@ class RestoreShaperSnapshotTool:
                 structured={"error": "snapshot not found", "snapshot_id": snapshot_id},
                 summary=f"**Error:** Snapshot `{snapshot_id}` not found.",
             )
-        origin, unknown_because = await snapshot_origin(self.client, snap)
+        origin, origin_hints = await self._origin(snap)
         if origin == OTHER:
-            error = (
-                f"snapshot {snapshot_id} is of another firewall: this one has none "
-                "of the network cards it records"
-            )
-            return make_tool_response(
-                status=TOOL_STATUS_ERROR,
-                structured={
-                    "error": error,
-                    "error_code": "other_firewall",
-                    "snapshot_id": snapshot_id,
-                    "snapshot_origin": origin,
-                    "applied": False,
-                },
-                summary=(
-                    f"**Error:** {error}. Nothing was changed. A firewall whose "
-                    "cards were all replaced since counts as another one."
-                ),
-            )
-        origin_hints = (
-            [
-                f"Which firewall snapshot {snapshot_id} came from is unknown: "
-                f"{unknown_because}."
-            ]
-            if origin == UNKNOWN
-            else []
-        )
+            return _other_firewall(snapshot_id)
         plan = await self._plan(
             snap,
             remove_orphans=remove_orphans,
@@ -297,6 +304,11 @@ class RestoreShaperSnapshotTool:
             self.client,
             description=f"Before restore snapshot {snapshot_id}",
         )
+        if origin == UNKNOWN:
+            # One lost answer must not be what lets another firewall through.
+            origin, origin_hints = await self._origin(snap)
+            if origin == OTHER:
+                return _other_firewall(snapshot_id)
         results: list[dict[str, Any]] = []
         try:
             results, resource_updates = await apply_snapshot_restore(

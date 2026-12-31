@@ -34,6 +34,8 @@ MAX_SNAPSHOTS = 100
 # The id becomes a file name, so nothing but a uuid may reach the path.
 _SNAPSHOT_ID = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}")
 
+_MARK = re.compile(r"[0-9a-f]{64}")
+
 _ROW_LISTS = ("search_pipes", "search_queues", "search_rules")
 
 _SNAPSHOT_STORE: dict[str, dict[str, Any]] = {}
@@ -122,8 +124,12 @@ def card_marks(snapshot_id: str, cards: set[str]) -> list[str]:
 
 
 def _is_marks(firewall: Any) -> bool:
-    """Whether *firewall* is a list of hashes."""
-    return isinstance(firewall, list) and all(isinstance(m, str) for m in firewall)
+    """Whether *firewall* is what :func:`card_marks` makes of one card or more."""
+    return (
+        isinstance(firewall, list)
+        and bool(firewall)
+        and all(isinstance(m, str) and _MARK.fullmatch(m) for m in firewall)
+    )
 
 
 def _load(snapshot_id: str) -> dict[str, Any] | None:
@@ -150,7 +156,7 @@ def _load(snapshot_id: str) -> dict[str, Any] | None:
         or snapshot.get("snapshot_id") != snapshot_id
         or not all(isinstance(snapshot.get(key), list) for key in _ROW_LISTS)
         or not _cake_is_whole(snapshot.get("cake", {}))
-        or not _is_marks(snapshot.get("firewall", []))
+        or ("firewall" in snapshot and not _is_marks(snapshot["firewall"]))
     ):
         raise SnapshotError(f"snapshot {snapshot_id} is damaged: parts are missing")
     return snapshot

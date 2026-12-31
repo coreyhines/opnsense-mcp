@@ -56,7 +56,8 @@ async def read_cards(client: Any) -> set[str]:
     except (APIError, TimeoutError, ValueError):
         return set()
     rows = answer.get("rows") if isinstance(answer, dict) else None
-    if not isinstance(rows, list):
+    # Part of the list could miss the one card that is still the same.
+    if not isinstance(rows, list) or str(answer.get("total")) != str(len(rows)):
         return set()
     return {address for row in rows if (address := _card_address(row))}
 

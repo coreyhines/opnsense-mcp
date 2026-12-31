@@ -16,6 +16,7 @@ import pytest
 from opnsense_mcp.tools.shaper_pipes import AddShaperPipeTool
 from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
 from opnsense_mcp.utils import shaper_snapshot_store as store
+from opnsense_mcp.utils.api import RequestError
 from opnsense_mcp.utils.firewall_identity import INTERFACES, read_cards
 from opnsense_mcp.utils.shaper_mutation import capture_pre_mutation_snapshot
 from tests.cake_firewall import INTERFACE_ROWS
@@ -137,7 +138,11 @@ def _upper_case(rows: list[dict[str, Any]]) -> None:
 async def test_the_same_firewall_is_not_refused(
     firewall: ShaperFirewall, change: Callable[[list[dict[str, Any]]], None]
 ) -> None:
+    # As the real client holds them: by name first, by address after a restart.
+    firewall.base_url = "https://fw.example.net"  # type: ignore[attr-defined]
     snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    store.clear_snapshots()
+    firewall.base_url = "https://203.0.113.1"  # type: ignore[attr-defined]
     change(firewall.interfaces)
 
     result = await restore(firewall, snapshot_id)
@@ -191,6 +196,33 @@ async def test_without_the_privilege_writes_and_restores_still_work(
         assert result["structured"]["snapshot_origin"] == "unknown"
 
 
+@pytest.mark.parametrize("remove_orphans", [False, True])
+async def test_one_lost_answer_does_not_let_another_firewall_through(
+    firewall: ShaperFirewall, remove_orphans: bool
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+
+    class LosesOne(ShaperFirewall):
+        lost = False
+
+        async def _make_request(
+            self, method: str, endpoint: str, call_class: str = "read", **kwargs: Any
+        ) -> Any:
+            if endpoint == INTERFACES and not self.lost:
+                self.lost = True
+                raise RequestError("Request timed out")
+            return await super()._make_request(method, endpoint, call_class, **kwargs)
+
+    other = LosesOne()
+    other.interfaces = other_firewall().interfaces
+
+    result = await restore(other, snapshot_id, remove_orphans=remove_orphans)
+
+    assert other.lost
+    assert result["structured"]["error_code"] == "other_firewall"
+    assert other.writes() == []
+
+
 async def test_no_card_address_is_stored_or_answered(
     firewall: ShaperFirewall, tmp_path: Path, caplog: pytest.LogCaptureFixture
 ) -> None:
@@ -202,15 +234,16 @@ async def test_no_card_address_is_stored_or_answered(
     assert len(cards) == 2
 
     files = "".join(p.read_text() for p in tmp_path.rglob("*.json"))
-    seen = (files + json.dumps(answers) + caplog.text).lower()
-    assert not [card for card in cards if card in seen]
+    told = (json.dumps(answers) + caplog.text).lower()
+    assert not [card for card in cards if card in files.lower() + told]
     marks = [set(store.get_snapshot(i)["firewall"]) for i in (first, second)]  # type: ignore[index]
     assert [len(m) for m in marks] == [2, 2]
+    assert not [mark for mark in marks[0] | marks[1] if mark in told]
     # Salted: two files do not show that they are of one firewall.
     assert marks[0].isdisjoint(marks[1])
 
 
-@pytest.mark.parametrize("firewall_field", ["abc", {"a": "b"}, [1], None])
+@pytest.mark.parametrize("firewall_field", ["abc", {"a": "b"}, [1], ["junk"], [], None])
 async def test_a_damaged_origin_is_a_damaged_snapshot(
     firewall: ShaperFirewall, tmp_path: Path, firewall_field: object
 ) -> None:
@@ -244,7 +277,18 @@ async def test_an_address_that_identifies_nothing_is_not_used(
     assert await read_cards(firewall) == set()
 
 
-@pytest.mark.parametrize("answer", [[], None, {}, {"rows": None}, {"rows": ["x"]}])
+@pytest.mark.parametrize(
+    "answer",
+    [
+        [],
+        None,
+        {},
+        {"total": 0, "rows": None},
+        {"total": 1, "rows": ["x"]},
+        # One page of two: the card that is still the same may be on the other.
+        {"total": 2, "rows": INTERFACE_ROWS[:1]},
+    ],
+)
 async def test_an_unexpected_answer_is_no_cards(answer: object) -> None:
     class Client:
         async def _make_request(self, _method: str, _endpoint: str) -> object:
