@@ -116,6 +116,13 @@ def test_two_ipfw_rules_of_one_opnsense_rule_are_added_up(stats: dict) -> None:
     }
 
 
+def test_half_of_a_rule_is_not_passed_off_as_all_of_it(stats: dict) -> None:
+    del item(stats, "Upload queue")["rules"][1]["pkts"]
+    result = interpret_statistics(stats)
+    assert uid(33) not in result.rule_stats
+    assert len(found(result, "STATISTICS_SHAPE")) == 1
+
+
 def test_a_rule_without_packets_is_found(stats: dict) -> None:
     result = interpret_statistics(stats)
 
@@ -208,6 +215,17 @@ def test_droptail_says_nothing_on_a_fair_queueing_pipe(
     assert not any("Download" in h for h in found(result, "PIPE_DROPTAIL_LOAD"))
 
 
+def test_a_low_pipe_number_is_matched_to_its_queues(stats: dict, pipes: list) -> None:
+    """dnctl prints pipe 42 as 00042 and the queue's sched_nr as 42."""
+    item(stats, "Upload pipe")["pipe"] = "00042"
+    item(stats, "Guest queue")["sched_nr"] = "42"
+    hints = found(interpret_statistics(stats, pipes=pipes), "PIPE_DROPTAIL_LOAD")
+    assert any("Guest queue" in hint for hint in hints)
+
+    labelled = label_schedulers(stats, {"42"})
+    assert item(labelled, "Upload pipe")["running_scheduler"] == "CAKE"
+
+
 def test_droptail_on_a_cake_pipe(stats: dict, pipes: list) -> None:
     running = interpret_statistics(stats, pipes=pipes, cake_pipes={"10001"})
     assert not any("Guest" in h for h in found(running, "PIPE_DROPTAIL_LOAD"))
@@ -229,7 +247,7 @@ def test_droptail_below_the_load_is_no_finding(stats: dict, pipes: list) -> None
 
 def test_active_flows_are_counted_from_the_list(stats: dict, pipes: list) -> None:
     (hint,) = found(interpret_statistics(stats, pipes=pipes), "QUEUE_FLOWS_ACTIVE")
-    assert "Guest queue: 12 active" in hint
+    assert "Guest queue: 12 flow" in hint
 
     del item(stats, "Guest queue")["flows"][9:]
     result = interpret_statistics(stats, pipes=pipes)
@@ -307,6 +325,7 @@ def test_unreadable_queue_params_are_named(stats: dict, pipes: list) -> None:
 
 def test_bandwidth_mismatch(stats: dict, pipes: list) -> None:
     assert found(interpret_statistics(stats, pipes=pipes), "PIPE_BW_MISMATCH") == []
+    item(stats, "Upload pipe")["bw"] = "1..2 Mbit/s"
     pipes[0]["bandwidth"] = 1000
     result = interpret_statistics(stats, pipes=pipes)
     assert len(found(result, "PIPE_BW_MISMATCH")) == 1

@@ -79,10 +79,15 @@ def label_schedulers(
 def _pipe_number(pipe_item: dict[str, Any]) -> str:
     """Return the ipfw pipe number from a statistics pipe item."""
     for key in ("pipe", "id", "number"):
-        value = pipe_item.get(key)
-        if value is not None and str(value).strip():
-            return str(value).strip()
+        number = _number(pipe_item.get(key))
+        if number:
+            return number
     return ""
+
+
+def _number(value: Any) -> str:
+    """A dummynet number as text. dnctl pads a pipe's to five digits, not others."""
+    return str(value or "").strip().lstrip("0")
 
 
 # ---------------------------------------------------------------------------
@@ -113,7 +118,7 @@ def _parse_bandwidth_mbit(value: Any) -> float | None:
     text = str(value).strip()
     if not text:
         return None
-    match = re.match(r"^([\d.]+)\s*(Kbit|Mbit|Gbit)", text, flags=re.IGNORECASE)
+    match = re.match(r"^(\d+(?:\.\d+)?)\s*(Kbit|Mbit|Gbit)", text, flags=re.IGNORECASE)
     if match:
         amount = float(match.group(1))
         return _metric_to_mbit(amount, match.group(2))
@@ -167,6 +172,7 @@ def _read_rules(
     """
     problems: list[str] = []
     stats: dict[str, dict[str, Any]] = {}
+    partial: set[str] = set()
     listed = False
     without_uuid = 0
     for item in _of_type(items, "queue"):
@@ -180,6 +186,8 @@ def _read_rules(
                 isinstance(rule.get(key), int) for key in ("pkts", "bytes")
             ):
                 problems.append(f"a rule of queue item {item.get('id')} has no counts")
+                if isinstance(rule, dict):
+                    partial.add(str(rule.get("rule_uuid")))
                 continue
             uuid = rule.get("rule_uuid")
             if not uuid or not isinstance(uuid, str):
@@ -197,6 +205,9 @@ def _read_rules(
             entry["pkts"] += rule["pkts"]
             entry["bytes"] += rule["bytes"]
             entry["accessed"] = max(entry["accessed"], str(rule.get("accessed") or ""))
+    # Half of a rule's counters would pass for all of them.
+    for uuid in partial & stats.keys():
+        del stats[uuid]
     if without_uuid:
         problems.append(f"{without_uuid} ipfw rule(s) name no OPNsense rule")
     if items and not listed and not problems:
@@ -297,7 +308,7 @@ def interpret_statistics(
     # --- Droptail under load, and active flows, per queue ---
     for queue in runtime_queues:
         template = bool(queue.get("template"))
-        number = str(queue.get("pipe") if template else queue.get("sched_nr") or "")
+        number = _number(queue.get("pipe" if template else "sched_nr"))
         if template:
             # Rules that feed a pipe directly use its template flowset and the
             # FIFO behind it, whatever scheduler the pipe has.
@@ -335,8 +346,8 @@ def interpret_statistics(
             problems.append(f"queue item {queue.get('id')} has no flow list")
         elif len(flows) >= _QUEUE_FLOWS_WARN:
             warnings.append(
-                f"[QUEUE_FLOWS_ACTIVE] {desc}: {len(flows)} active flow(s) share "
-                "this queue's bandwidth."
+                f"[QUEUE_FLOWS_ACTIVE] {desc}: {len(flows)} flow queue(s) share "
+                "this queue's bandwidth, idle ones the kernel still holds included."
             )
         elif not flows and pkts and (template or not readable):
             # The kernel lists no flows of a queue under these schedulers, and
@@ -376,7 +387,7 @@ def interpret_statistics(
         ):
             continue
         desc = config.get("description") or queue["uuid"]
-        if scheduler_of(str(queue.get("sched_nr") or "")) in _MULTIQUEUE_SCHEDULERS:
+        if scheduler_of(_number(queue.get("sched_nr"))) in _MULTIQUEUE_SCHEDULERS:
             check_ecn(desc, queue.get("queue_params"))
         else:
             not_checked.append(
