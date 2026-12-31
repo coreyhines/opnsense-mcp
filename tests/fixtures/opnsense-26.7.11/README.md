@@ -29,5 +29,5 @@ What the source shows and the JSON does not explain:
   For template queues, the parser reads the flows of the first pipe that has any.
 - `drop_pkt` and `drop_bytes` hold dnctl's queue length columns. Its drop column
   is not read at all.
-- The parameters of FQ-CoDel are not in the answer. Those of CoDel on a pipe or
+- The parameters of FQ-CoDel and FQ-PIE are not in the answer. Those of CoDel on a pipe or
   queue are, in `queue_params`.

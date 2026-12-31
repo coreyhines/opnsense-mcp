@@ -146,26 +146,61 @@ def test_baseline_delta(stats: dict) -> None:
     rule = item(stats, "Upload queue")["rules"][0]
     rule["pkts"] += 500
     rule["bytes"] += 200_000
-    # A rule the baseline did not have gets no difference.
-    item(stats, "Guest queue")["rules"][0]["rule_uuid"] = uid(39)
 
-    delta = interpret_statistics(stats, baseline_id="a").baseline_delta
+    result = interpret_statistics(stats, baseline_id="a")
 
-    assert delta[uid(33)] == {"pkts_delta": 500, "bytes_delta": 200_000}
-    assert uid(39) not in delta
+    assert result.baseline_delta[uid(33)] == {"pkts_delta": 500, "bytes_delta": 200_000}
+    # A rule that never counted is no sign of a restart.
+    assert result.baseline_delta[uid(32)] == {"pkts_delta": 0, "bytes_delta": 0}
+    assert found(result, "COUNTERS_RESET") == []
 
 
-def test_counters_reset_by_an_apply_give_no_negative_delta(stats: dict) -> None:
-    store_baseline("a", copy.deepcopy(stats))
+RESET = {"pkts_delta": None, "bytes_delta": None, "counters_reset": True}
+
+
+def _one_counter_went_back(stats: dict) -> None:
     item(stats, "Download queue")["rules"][0].update(pkts=5, bytes=300)
 
-    delta = interpret_statistics(stats, baseline_id="a").baseline_delta
 
-    assert delta[uid(31)] == {
-        "pkts_delta": None,
-        "bytes_delta": None,
-        "counters_reset": True,
-    }
+def _a_rule_was_added(stats: dict) -> None:
+    rules = item(stats, "Guest queue")["rules"]
+    rules.append({**rules[0], "rule_uuid": uid(39)})
+
+
+def _a_rule_was_removed(stats: dict) -> None:
+    item(stats, "Guest queue")["rules"].clear()
+
+
+@pytest.mark.parametrize(
+    "change", [_one_counter_went_back, _a_rule_was_added, _a_rule_was_removed]
+)
+def test_an_apply_restarts_the_counters_of_all_rules(stats: dict, change: Any) -> None:
+    """A rule above its baseline again would else show a wrong growth."""
+    store_baseline("a", copy.deepcopy(stats))
+    change(stats)
+    item(stats, "Upload queue")["rules"][0]["pkts"] += 490
+
+    result = interpret_statistics(stats, baseline_id="a")
+
+    assert result.baseline_delta[uid(33)] == RESET
+    assert all(entry == RESET for entry in result.baseline_delta.values())
+    assert uid(39) not in result.baseline_delta
+    assert len(found(result, "COUNTERS_RESET")) == 1
+
+
+@pytest.mark.parametrize("unreadable", ["baseline", "current"])
+def test_an_unreadable_rule_is_no_sign_of_a_restart(
+    stats: dict, unreadable: str
+) -> None:
+    prior = copy.deepcopy(stats)
+    broken = prior if unreadable == "baseline" else stats
+    item(broken, "Guest queue")["rules"][0]["pkts"] = None
+    store_baseline("a", prior)
+
+    result = interpret_statistics(stats, baseline_id="a")
+
+    assert result.baseline_delta[uid(33)] == {"pkts_delta": 0, "bytes_delta": 0}
+    assert found(result, "COUNTERS_RESET") == []
 
 
 def test_an_unreadable_part_of_the_baseline_is_said(stats: dict) -> None:
@@ -275,6 +310,30 @@ def test_ecn_as_configured(stats: dict, pipes: list) -> None:
     result = interpret_statistics(stats, pipes=pipes, queues=QUEUES)
     assert found(result, "ECN_RUNTIME_OFF") == []
     assert not any("ECN: Upload" in note for note in result.not_checked)
+
+
+def test_ecn_with_cake_unreadable_blames_the_scheduler(
+    stats: dict, pipes: list
+) -> None:
+    """The value is in the answer; what is unknown is whether it is used."""
+    item(stats, "Upload pipe")["flowset"]["queue_params"] = (
+        "AQM CoDel target 5ms interval 100ms NoECN"
+    )
+    result = interpret_statistics(stats, pipes=pipes, cake_pipes=None)
+    assert found(result, "ECN_RUNTIME_OFF") == []
+    assert "ECN: the scheduler of Upload pipe is unknown." in result.not_checked
+
+
+@pytest.mark.parametrize("codel", [True, False])
+def test_ecn_of_fq_pie_is_named_as_not_checked(
+    stats: dict, pipes: list, codel: bool
+) -> None:
+    """dnctl prints it with the scheduler, which OPNsense leaves out."""
+    pipes[1].update(scheduler="fq_pie", codel_enable=codel)
+    item(stats, "Upload pipe")["flowset"]["queue_params"] = "droptail"
+    result = interpret_statistics(stats, pipes=pipes)
+    assert found(result, "ECN_RUNTIME_OFF") == []
+    assert "ECN: OPNsense does not report it for Upload pipe." in result.not_checked
 
 
 def test_codel_of_a_queue_under_fair_queueing_is_not_judged(

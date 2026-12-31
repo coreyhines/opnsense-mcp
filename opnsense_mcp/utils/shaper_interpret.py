@@ -215,28 +215,41 @@ def _read_rules(
     return (stats if listed or not items else None), problems
 
 
-def _compute_baseline_delta(
-    rule_stats: dict[str, Any],
-    prior_stats: dict[str, Any],
-) -> dict[str, Any]:
-    """Counter growth per rule since the counters of a baseline.
+def _counters_reset(
+    rule_stats: dict[str, Any], prior_stats: dict[str, Any], *, complete: bool
+) -> bool:
+    """Whether ipfw was reloaded since the baseline, as far as this shows.
 
-    Every apply reloads ipfw and starts the counters at zero. A counter below
-    its baseline shows that, and then no difference is given.
+    An apply flushes ipfw, so the counters of all rules restart together: one
+    that went back speaks for all. So does a rule that came or went, as only a
+    reload does that, but not if a rule may be missing because it could not be
+    read (*complete* is False). Once every counter is past its baseline again,
+    a restart no longer shows.
     """
-    delta: dict[str, Any] = {}
-    for uuid, current in rule_stats.items():
-        prior = prior_stats.get(uuid)
-        if prior is None:
-            continue
-        reset = any(current[key] < prior[key] for key in ("pkts", "bytes"))
-        delta[uuid] = {
-            "pkts_delta": None if reset else current["pkts"] - prior["pkts"],
-            "bytes_delta": None if reset else current["bytes"] - prior["bytes"],
+    if complete and rule_stats.keys() != prior_stats.keys():
+        return True
+    return any(
+        rule_stats[uuid][key] < prior_stats[uuid][key]
+        for uuid in rule_stats.keys() & prior_stats.keys()
+        for key in ("pkts", "bytes")
+    )
+
+
+def _compute_baseline_delta(
+    rule_stats: dict[str, Any], prior_stats: dict[str, Any], *, reset: bool
+) -> dict[str, Any]:
+    """Counter growth per rule in both answers; no numbers after a *reset*."""
+    if reset:
+        unknown = {"pkts_delta": None, "bytes_delta": None, "counters_reset": True}
+        return {uuid: dict(unknown) for uuid in rule_stats if uuid in prior_stats}
+    return {
+        uuid: {
+            "pkts_delta": current["pkts"] - prior_stats[uuid]["pkts"],
+            "bytes_delta": current["bytes"] - prior_stats[uuid]["bytes"],
         }
-        if reset:
-            delta[uuid]["counters_reset"] = True
-    return delta
+        for uuid, current in rule_stats.items()
+        if uuid in prior_stats
+    }
 
 
 # ---------------------------------------------------------------------------
@@ -373,7 +386,9 @@ def interpret_statistics(
         desc = config.get("description") or rp["uuid"]
         if scheduler == _CAKE:
             continue
-        if scheduler in {None, "fq_codel"}:
+        if scheduler is None:
+            not_checked.append(f"ECN: the scheduler of {desc} is unknown.")
+        elif scheduler in {"fq_codel", "fq_pie"}:
             not_checked.append(f"ECN: OPNsense does not report it for {desc}.")
         elif config.get("codel_enable"):
             flowset = rp.get("flowset")
@@ -432,9 +447,19 @@ def interpret_statistics(
             )
         else:
             prior_stats, prior_problems = _read_rules(prior.get("items") or [])
+            complete = not problems and not prior_problems
             problems += [f"in the baseline, {text}" for text in prior_problems]
             if rule_stats is not None and prior_stats is not None:
-                baseline_delta = _compute_baseline_delta(rule_stats, prior_stats)
+                reset = _counters_reset(rule_stats, prior_stats, complete=complete)
+                baseline_delta = _compute_baseline_delta(
+                    rule_stats, prior_stats, reset=reset
+                )
+                if reset:
+                    hints.append(
+                        "[COUNTERS_RESET] The rules were reloaded since the "
+                        "baseline, so there are no differences. rule_stats counts "
+                        "from the last reload."
+                    )
 
     if problems:
         warnings.append(

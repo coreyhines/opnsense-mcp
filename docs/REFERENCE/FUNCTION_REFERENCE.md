@@ -475,11 +475,19 @@ gets `running_scheduler`: `CAKE` when the os-cake plugin says so, otherwise null
 for unknown.
 
 `rule_stats` adds up the ipfw counters per rule uuid since the last apply, which
-resets them. It is null when the answer held no readable rule list, and a
-`STATISTICS_SHAPE` finding then says so. `baseline_delta` marks a rule whose
-counters went back with `counters_reset`. `not_checked` names what OPNsense does
-not send: drops, ECN of FQ-CoDel pipes, and the flows of queues on a pipe with
-FQ-CoDel, FQ-PIE, FIFO or CAKE.
+resets them. It is null when the answer had items but no readable rule list, and a
+`STATISTICS_SHAPE` finding then says so. It is empty when no pipe or no rule is
+running, with a `NO_PIPES_RUNNING` or `NO_RULES_RUNNING` finding.
+
+An apply restarts the counters of all rules together. When one of them went back,
+or a rule came or went, every rule in `baseline_delta` has `counters_reset` and no
+numbers. A restart after which every counter has passed its baseline again cannot
+be seen, so take a new baseline after an apply.
+
+`not_checked` names what OPNsense does not send: drops, ECN of FQ-CoDel and FQ-PIE
+pipes, and the flows of queues on a pipe with FQ-CoDel, FQ-PIE, FIFO or CAKE. It
+also names checks that need a pipe's scheduler when that is unknown, as when CAKE
+could not be read.
 
 `cake_check` in the audit and the statistics is `read`, `not_installed` or
 `unreadable`. In the last case the audit has a `CAKE_UNCHECKED` warning. A pipe
