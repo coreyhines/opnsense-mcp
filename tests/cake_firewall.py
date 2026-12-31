@@ -26,6 +26,38 @@ UP_QUEUE = "22222222-aaaa-4aaa-8aaa-000000000002"
 DOWN_ENTRY = "33333333-aaaa-4aaa-8aaa-000000000001"
 NEW_ENTRY = "33333333-aaaa-4aaa-8aaa-000000000009"
 
+# Rows of interfaces/overview/interfaces_info, as interfaces.lib.inc builds them:
+# two cards, a VLAN on the first, and WireGuard.
+INTERFACE_ROWS: list[dict[str, Any]] = [
+    {
+        "device": "ax0",
+        "identifier": "lan",
+        "is_physical": True,
+        "macaddr": "52:54:00:e8:56:6a",
+        "macaddr_hw": "52:54:00:e8:56:6a",
+    },
+    {
+        "device": "ax1",
+        "identifier": "wan",
+        "is_physical": True,
+        "macaddr": "52:54:00:e8:56:6b",
+        "macaddr_hw": "52:54:00:e8:56:6b",
+    },
+    {
+        "device": "vlan01",
+        "identifier": "opt1",
+        "is_physical": False,
+        "macaddr": "52:54:00:e8:56:6a",
+        "macaddr_hw": "52:54:00:e8:56:6a",
+    },
+    {
+        "device": "wg0",
+        "identifier": "opt9",
+        "is_physical": False,
+        "macaddr": "00:00:00:00:00:00",
+    },
+]
+
 # Option keys and labels of Cake.xml; "" is the entry an optional field gets.
 CAKE_OPTIONS: dict[str, dict[str, str]] = {
     "diffserv": {
@@ -139,6 +171,7 @@ class CakeFirewall:
 
     def __init__(self) -> None:
         """Two shaper pipes with a queue and rule each; CAKE on the first."""
+        self.interfaces = copy.deepcopy(INTERFACE_ROWS)
         self.pipes = {
             DOWN: {"number": "10000", "description": "Download", "mask": "none"},
             UP: {"number": "10001", "description": "Upload", "mask": "none"},
@@ -415,6 +448,9 @@ class CakeFirewall:
         """The HTTP 200 body for one request, changing state as PHP would."""
         body = copy.deepcopy(body)
         self.calls.append((method, endpoint, body))
+        if endpoint == "/api/interfaces/overview/interfaces_info":
+            rows = copy.deepcopy(self.interfaces)
+            return {"total": len(rows), "rowCount": len(rows), "rows": rows}
         if endpoint == "/trafficshaper/settings/get":
             return self._shaper_settings()
         if endpoint == "/trafficshaper/settings/search_pipes":

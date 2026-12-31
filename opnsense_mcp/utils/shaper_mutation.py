@@ -14,6 +14,7 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_rules,
 )
 from opnsense_mcp.utils.apply import ApplyError, run_apply
+from opnsense_mcp.utils.firewall_identity import read_cards
 from opnsense_mcp.utils.shaper_cake import (
     CAKE_NOT_INSTALLED,
     CAKE_READ,
@@ -102,8 +103,12 @@ async def capture_pre_mutation_snapshot(
     client: ClientT,
     *,
     description: str = "",
+    cards: set[str] | None = None,
 ) -> str:
-    """Capture the shaper and CAKE settings before a mutation."""
+    """Capture the shaper and CAKE settings before a mutation.
+
+    *cards* is the answer of :func:`read_cards` when the caller has it already.
+    """
     settings_raw = await fetch_shaper_settings_raw(client)
     pipes = await _search_rows(client, "/trafficshaper/settings/search_pipes")
     queues = await _search_rows(client, "/trafficshaper/settings/search_queues")
@@ -115,6 +120,7 @@ async def capture_pre_mutation_snapshot(
         search_rules=rules,
         description=description,
         cake=await _capture_cake(client),
+        cards=await read_cards(client) if cards is None else cards,
     )
 
 

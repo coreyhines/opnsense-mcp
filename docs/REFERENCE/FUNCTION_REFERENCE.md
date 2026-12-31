@@ -527,6 +527,23 @@ run CAKE, `applied` is false and `cake_verification` says why. A disabled pipe
 is not expected to run it. The module and the sub-tick details are only compared
 when the write concerns them; otherwise `not_checked` has `subtick`.
 
+A snapshot records which firewall it is of, by a salted hash of each network
+card's hardware address. The salt is in the same file, so someone who has the file
+can find the addresses by trying them all. A restore onto a firewall that has none
+of those cards is refused with `error_code: other_firewall`, before anything is
+written and before a confirm token is given out. The host name and address play no
+part, and one card in common is enough. A cloned virtual machine that kept its
+addresses therefore passes as the same firewall. After all cards were replaced, or
+on a new machine with the old configuration, the snapshots that record the old
+cards are refused.
+
+`snapshot_origin` in the answer of a restore is `this_firewall`, `other_firewall` or
+`unknown`. It is `unknown` for a snapshot that records no cards, such as every one
+from before this check, and when the cards cannot be read, for example without the
+`Status: Interfaces` privilege. With `unknown` the restore goes on, and a hint says
+why it is not known. A write whose snapshot could not record the cards says so in a
+hint.
+
 A restore puts a deleted pipe, queue or rule back under its old uuid. It also gets
 its old number, unless another object got that number since; then it gets a free
 one. Restoring the same snapshot again changes nothing more.

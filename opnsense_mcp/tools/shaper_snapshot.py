@@ -8,6 +8,12 @@ import time
 from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.utils.api import APIError
+from opnsense_mcp.utils.firewall_identity import (
+    OTHER,
+    UNKNOWN,
+    read_cards,
+    snapshot_origin,
+)
 from opnsense_mcp.utils.shaper_cake import CakeError
 from opnsense_mcp.utils.shaper_cake_restore import CakePlan, plan_cake_restore
 from opnsense_mcp.utils.shaper_mutation import (
@@ -81,6 +87,28 @@ def _check_orphan_token(
     return ""
 
 
+def _other_firewall(snapshot_id: str) -> dict[str, Any]:
+    """The refusal of a snapshot that another firewall's settings are in."""
+    error = (
+        f"snapshot {snapshot_id} is of another firewall: this one has none of the "
+        "network cards it records"
+    )
+    return make_tool_response(
+        status=TOOL_STATUS_ERROR,
+        structured={
+            "error": error,
+            "error_code": "other_firewall",
+            "snapshot_id": snapshot_id,
+            "snapshot_origin": OTHER,
+            "applied": False,
+        },
+        summary=(
+            f"**Error:** {error}. Nothing was changed. A firewall whose cards were "
+            "all replaced since counts as another one."
+        ),
+    )
+
+
 class RestoreShaperSnapshotTool:
     """Replay a captured shaper snapshot, recreating objects deleted since."""
 
@@ -116,6 +144,27 @@ class RestoreShaperSnapshotTool:
 
     def __init__(self, client: ClientT) -> None:
         self.client = client
+
+    async def _origin(
+        self, snap: dict[str, Any]
+    ) -> tuple[str, list[str], set[str] | None]:
+        """Whether *snap* is of this firewall, and what to say when not known.
+
+        Third are the network cards, or None when the snapshot records none.
+        """
+        cards = None
+        if snap.get("firewall"):
+            # One lost answer must not be what lets another firewall through, nor
+            # what hands out a confirm token for it.
+            cards = await read_cards(self.client) or await read_cards(self.client)
+        origin, reason = snapshot_origin(snap, cards or set())
+        if origin != UNKNOWN:
+            return origin, [], cards
+        hints = [
+            f"Which firewall snapshot {snap['snapshot_id']} came from could not be "
+            f"checked: {reason}."
+        ]
+        return origin, hints, cards
 
     async def _plan(
         self,
@@ -253,17 +302,24 @@ class RestoreShaperSnapshotTool:
                 structured={"error": "snapshot not found", "snapshot_id": snapshot_id},
                 summary=f"**Error:** Snapshot `{snapshot_id}` not found.",
             )
+        origin, origin_hints, cards = await self._origin(snap)
+        if origin == OTHER:
+            return _other_firewall(snapshot_id)
         plan = await self._plan(
             snap,
             remove_orphans=remove_orphans,
             confirm=str(params.get("confirm") or "").strip(),
         )
         if isinstance(plan, dict):
+            plan["structured"]["snapshot_origin"] = origin
+            if origin_hints:
+                plan["hints"] = [*origin_hints, *plan.get("hints", [])]
             return plan
         orphans, cake = plan
         pre_restore_id = await capture_pre_mutation_snapshot(
             self.client,
             description=f"Before restore snapshot {snapshot_id}",
+            cards=cards,
         )
         results: list[dict[str, Any]] = []
         try:
@@ -300,12 +356,14 @@ class RestoreShaperSnapshotTool:
                 structured={
                     "error": str(exc),
                     "partial_results": results,
+                    "snapshot_origin": origin,
                     "applied": False,
                     "pending_changes": pending,
                     **cake.module.fields(),
                     "pre_restore_snapshot_id": pre_restore_id,
                 },
                 summary=f"**Error:** Restore failed — {exc}.{hint}",
+                hints=origin_hints,
                 snapshot_id=pre_restore_id,
             )
         recreated = [
@@ -322,6 +380,7 @@ class RestoreShaperSnapshotTool:
             "steps": len(results),
             "results": results,
             "restored_from": snapshot_id,
+            "snapshot_origin": origin,
             "pre_restore_snapshot_id": pre_restore_id,
             "remove_orphans": remove_orphans,
             "orphans_removed": orphan_count,
@@ -338,7 +397,7 @@ class RestoreShaperSnapshotTool:
         summary += ")."
         beside, not_live = await beside_snapshot(self.client, snap)
         structured |= beside
-        hints = cake.hints()
+        hints = [*origin_hints, *cake.hints()]
         summary += "".join(f" {hint}" for hint in hints)
         # A delete leaves its dummynet pipe running after reconfigure, so a
         # restore that removed anything is checked against the kernel before

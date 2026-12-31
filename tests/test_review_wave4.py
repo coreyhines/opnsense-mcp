@@ -37,6 +37,10 @@ def _exposed_names() -> set[str]:
 
 _NOT_TOOLS = frozenset(
     {
+        # Where a shaper snapshot is from, in the answer of a restore.
+        "snapshot_origin",
+        "this_firewall",
+        "other_firewall",
         "del_item",
         # CAKE settings and response keys of the shaper tools.
         "baseline_delta",

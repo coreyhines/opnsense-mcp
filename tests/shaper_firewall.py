@@ -124,7 +124,7 @@ class ShaperFirewall(CakeFirewall):
     ) -> Any:
         """Send each half of the API to its fake."""
         failing = any(endpoint.startswith(prefix) for prefix in self.http_errors)
-        if endpoint.startswith("/cake/") or failing:
+        if endpoint.startswith(("/cake/", "/api/interfaces/")) or failing:
             return await super()._make_request(method, endpoint, call_class, **kwargs)
         self.calls.append((method, endpoint, kwargs.get("json")))
         if endpoint == "/trafficshaper/service/statistics":
