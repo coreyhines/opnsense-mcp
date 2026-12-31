@@ -45,6 +45,33 @@ https://mcp.example.com/mcp
 - TLS is terminated by Caddy (`deploy/TLS.md`).
 - Every HTTP request needs `Authorization: Bearer $MCP_SECRET_KEY`. The app exits at startup when that is blank, or when the `OPNSENSE_*` credentials are blank and `OPNSENSE_USE_MOCK=1` is not set.
 
+## Who authorizes callers
+
+The MCP server does, with one shared secret. Caddy does not: it terminates TLS
+and passes the `Authorization` header through unchecked.
+
+- Every route the server registers answers 401 unless the request carries
+  `Authorization: Bearer $MCP_SECRET_KEY`. Unknown paths answer 404.
+- Without a usable secret (unset, blank, or a shipped placeholder) an HTTP
+  transport does not start. Length is not checked; `install.sh` generates 32
+  random bytes.
+- stdio has no check. The process that started the server is the caller.
+
+What this accepts:
+
+- Port 8765 is reachable without Caddy by anything that can route to the pod's
+  own IP. The token is still required there, but it travels in clear text.
+  Keep 8765 closed to untrusted networks ([`TLS.md`](TLS.md)). Docker Compose
+  publishes it on the host's loopback only.
+- All callers share one token with full access, writes included. The server
+  cannot tell them apart, limit one of them, or revoke one alone. To revoke,
+  change `MCP_SECRET_KEY`, restart the app container, and update every client.
+- The token does not expire, and the server does not limit failed attempts.
+
+The OAuth authorization in the MCP 2026-07-28 spec is not implemented.
+Reconsider it if the server becomes reachable from outside the network, or if
+callers need different rights.
+
 ## Required follow-ups
 
 - Configure secrets in `environment` (see `environment.example`).

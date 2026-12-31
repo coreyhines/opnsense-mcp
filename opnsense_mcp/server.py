@@ -1,5 +1,13 @@
 #!/usr/bin/env python3
-"""OPNsense MCP Server - Main entry point for the MCP server."""
+"""OPNsense MCP Server - Main entry point for the MCP server.
+
+Who may call it: over HTTP the server itself checks one shared bearer token,
+MCP_SECRET_KEY (`http_auth_from_env`, wired up in main.py). Caddy only
+terminates TLS. Whoever holds the token can use every tool, writes included;
+callers are not told apart. Over stdio there is no check: the process that
+started the server is the caller. See "Who authorizes callers" in
+deploy/README.md.
+"""
 
 from __future__ import annotations
 

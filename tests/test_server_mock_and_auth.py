@@ -7,6 +7,7 @@ secret or a request with no bearer token.
 
 from __future__ import annotations
 
+import asyncio
 import json
 from pathlib import Path
 from typing import Any
@@ -216,3 +217,49 @@ async def test_http_accepts_the_secret() -> None:
     )
     assert reply.status_code == 200
     assert json.loads(reply.text)["result"]["supportedVersions"] == ["2026-07-28"]
+
+
+# --- #34: the server, not the proxy, authorizes callers --------------------
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transport", ["streamable-http", "http", "sse"])
+async def test_every_route_needs_the_secret(transport: str) -> None:
+    """Walk the app's own route table, so a route added later is covered too.
+
+    A route meant to be public has to be exempted here on purpose, together
+    with "Who authorizes callers" in deploy/README.md.
+    """
+    import httpx2 as hx
+
+    app = entry.build_http_server().http_app(transport=transport)
+    assert app.routes
+    async with (
+        app.router.lifespan_context(app),
+        hx.AsyncClient(
+            transport=hx.ASGITransport(app=app), base_url="http://t"
+        ) as client,
+    ):
+        for route in app.routes:
+            # A Mount has no methods of its own, takes any, and sits below "/".
+            methods = getattr(route, "methods", None)
+            path = route.path if methods else f"{route.path}/"
+            for method in methods or {"GET", "POST"}:
+                # An open event stream never ends; fail on it, do not hang.
+                reply = await asyncio.wait_for(client.request(method, path), 10)
+                assert reply.status_code == 401, f"{method} {path}"
+
+
+@pytest.mark.parametrize("transport", ["streamable-http", "http", "sse"])
+def test_main_serves_http_with_the_secret_check(
+    monkeypatch: pytest.MonkeyPatch, transport: str
+) -> None:
+    """What main() runs is the server with the verifier, on each transport."""
+    served: list[Any] = []
+    monkeypatch.setattr(
+        "fastmcp.FastMCP.run", lambda self, **_kw: served.append(self.auth)
+    )
+    monkeypatch.setattr(entry, "setup_logging", lambda *_a: None)
+    monkeypatch.setattr("sys.argv", ["main.py", "--transport", transport])
+    entry.main()
+    assert [type(auth) for auth in served] == [server.SharedSecretVerifier]
