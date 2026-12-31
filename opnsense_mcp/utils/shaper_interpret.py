@@ -182,7 +182,7 @@ def _read_rules(
                 problems.append(f"a rule of queue item {item.get('id')} has no counts")
                 continue
             uuid = rule.get("rule_uuid")
-            if not uuid:
+            if not uuid or not isinstance(uuid, str):
                 without_uuid += 1
                 continue
             entry = stats.setdefault(
@@ -196,7 +196,7 @@ def _read_rules(
             )
             entry["pkts"] += rule["pkts"]
             entry["bytes"] += rule["bytes"]
-            entry["accessed"] = max(entry["accessed"], rule.get("accessed") or "")
+            entry["accessed"] = max(entry["accessed"], str(rule.get("accessed") or ""))
     if without_uuid:
         problems.append(f"{without_uuid} ipfw rule(s) name no OPNsense rule")
     if items and not listed and not problems:
@@ -206,14 +206,13 @@ def _read_rules(
 
 def _compute_baseline_delta(
     rule_stats: dict[str, Any],
-    baseline: dict[str, Any],
+    prior_stats: dict[str, Any],
 ) -> dict[str, Any]:
-    """Counter growth per rule since *baseline*.
+    """Counter growth per rule since the counters of a baseline.
 
     Every apply reloads ipfw and starts the counters at zero. A counter below
     its baseline shows that, and then no difference is given.
     """
-    prior_stats = _read_rules(baseline.get("items") or [])[0] or {}
     delta: dict[str, Any] = {}
     for uuid, current in rule_stats.items():
         prior = prior_stats.get(uuid)
@@ -278,7 +277,8 @@ def interpret_statistics(
             return None
         if number in cake_pipes:
             return _CAKE
-        config = config_by_uuid.get(pipe_by_number.get(number, {}).get("uuid", ""))
+        uuid = str(pipe_by_number.get(number, {}).get("uuid") or "")
+        config = config_by_uuid.get(uuid)
         if config is None:
             return None
         return str(config.get("scheduler") or "wf2q+").lower()
@@ -326,7 +326,7 @@ def interpret_statistics(
             elif readable and params == "droptail":
                 warnings.append(
                     f"[PIPE_DROPTAIL_LOAD] {desc}: droptail queue with "
-                    f"{pkts:,} rule pkts — run a bufferbloat test or "
+                    f"{pkts:,} rule pkts since the last apply — run a bufferbloat test or "
                     "reduce the bandwidth target."
                 )
 
@@ -335,8 +335,8 @@ def interpret_statistics(
             problems.append(f"queue item {queue.get('id')} has no flow list")
         elif len(flows) >= _QUEUE_FLOWS_WARN:
             warnings.append(
-                f"[QUEUE_FLOWS_ACTIVE] {desc}: {len(flows)} active flow(s) — "
-                "queue may be near capacity."
+                f"[QUEUE_FLOWS_ACTIVE] {desc}: {len(flows)} active flow(s) share "
+                "this queue's bandwidth."
             )
         elif not flows and pkts and (template or not readable):
             # The kernel lists no flows of a queue under these schedulers, and
@@ -355,7 +355,7 @@ def interpret_statistics(
             )
 
     for rp in runtime_pipes:
-        config = config_by_uuid.get(rp.get("uuid", ""))
+        config = config_by_uuid.get(str(rp.get("uuid") or ""))
         if config is None or not config.get("codel_ecn_enable"):
             continue
         scheduler = scheduler_of(_pipe_number(rp))
@@ -370,15 +370,23 @@ def interpret_statistics(
                 desc, flowset.get("queue_params") if isinstance(flowset, dict) else ""
             )
     for queue in runtime_queues:
-        config = queue_config.get(queue.get("uuid", ""))
-        if config and config.get("codel_enable") and config.get("codel_ecn_enable"):
-            check_ecn(
-                config.get("description") or queue["uuid"], queue.get("queue_params")
+        config = queue_config.get(str(queue.get("uuid") or ""))
+        if not (
+            config and config.get("codel_enable") and config.get("codel_ecn_enable")
+        ):
+            continue
+        desc = config.get("description") or queue["uuid"]
+        if scheduler_of(str(queue.get("sched_nr") or "")) in _MULTIQUEUE_SCHEDULERS:
+            check_ecn(desc, queue.get("queue_params"))
+        else:
+            not_checked.append(
+                f"ECN: {desc} has CoDel, but its pipe's scheduler is unknown or "
+                "does not use a queue's CoDel."
             )
 
     # --- Config bandwidth vs statistics display ---
     for rp in runtime_pipes:
-        config = config_by_uuid.get(rp.get("uuid", ""))
+        config = config_by_uuid.get(str(rp.get("uuid") or ""))
         if config is None:
             continue
         config_mbit = _config_bandwidth_mbit(config)
@@ -402,12 +410,6 @@ def interpret_statistics(
                 "proto/direction/interface), or an earlier rule takes it."
             )
 
-    if problems:
-        warnings.append(
-            "[STATISTICS_SHAPE] Part of the answer could not be read, so counters "
-            f"and findings are incomplete: {'; '.join(problems)}."
-        )
-
     # --- Baseline delta ---
     baseline_delta: dict[str, Any] | None = None
     if baseline_id is not None:
@@ -417,8 +419,17 @@ def interpret_statistics(
                 f"[BASELINE_NOT_FOUND] No baseline {baseline_id}: baselines are "
                 "lost when this server restarts."
             )
-        elif rule_stats is not None:
-            baseline_delta = _compute_baseline_delta(rule_stats, prior)
+        else:
+            prior_stats, prior_problems = _read_rules(prior.get("items") or [])
+            problems += [f"in the baseline, {text}" for text in prior_problems]
+            if rule_stats is not None and prior_stats is not None:
+                baseline_delta = _compute_baseline_delta(rule_stats, prior_stats)
+
+    if problems:
+        warnings.append(
+            "[STATISTICS_SHAPE] Part of the answer could not be read, so counters "
+            f"and findings are incomplete: {'; '.join(problems)}."
+        )
 
     return InterpretationResult(
         verdict=TOOL_STATUS_WARNING if warnings else TOOL_STATUS_SUCCESS,

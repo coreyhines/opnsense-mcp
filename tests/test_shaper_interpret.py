@@ -161,6 +161,20 @@ def test_counters_reset_by_an_apply_give_no_negative_delta(stats: dict) -> None:
     }
 
 
+def test_an_unreadable_part_of_the_baseline_is_said(stats: dict) -> None:
+    """Else a rule that could not be counted then looks like new traffic."""
+    prior = copy.deepcopy(stats)
+    item(prior, "Upload queue")["rules"][0]["pkts"] = None
+    store_baseline("a", prior)
+    result = interpret_statistics(stats, baseline_id="a")
+    (hint,) = found(result, "STATISTICS_SHAPE")
+    assert "in the baseline" in hint
+
+    _drop_rule_lists(prior)
+    store_baseline("a", prior)
+    assert interpret_statistics(stats, baseline_id="a").baseline_delta is None
+
+
 def test_an_unknown_baseline_is_said(stats: dict) -> None:
     result = interpret_statistics(stats, baseline_id="gone")
     assert result.baseline_delta is None
@@ -242,6 +256,18 @@ def test_packets_waiting_are_not_reported_as_drops(stats: dict, pipes: list) -> 
 def test_ecn_as_configured(stats: dict, pipes: list) -> None:
     result = interpret_statistics(stats, pipes=pipes, queues=QUEUES)
     assert found(result, "ECN_RUNTIME_OFF") == []
+    assert not any("ECN: Upload" in note for note in result.not_checked)
+
+
+def test_codel_of_a_queue_under_fair_queueing_is_not_judged(
+    stats: dict, pipes: list
+) -> None:
+    """FQ-CoDel ignores its queues' own CoDel, so their ECN says nothing."""
+    pipes[1].update(scheduler="fq_codel")
+    item(stats, "Upload queue")["queue_params"] = "droptail"
+    result = interpret_statistics(stats, pipes=pipes, queues=QUEUES)
+    assert found(result, "ECN_RUNTIME_OFF") == []
+    assert any(n.startswith("ECN: Upload queue") for n in result.not_checked)
 
 
 @pytest.mark.parametrize(
@@ -319,6 +345,7 @@ def test_unreadable_rules_are_null_and_a_warning(stats: dict, change: Any) -> No
         lambda s: item(s, "Guest queue").update(rules="x"),
         lambda s: item(s, "Guest queue")["rules"][0].update(pkts="250000"),
         lambda s: item(s, "Guest queue")["rules"][0].update(rule_uuid=None),
+        lambda s: item(s, "Guest queue")["rules"][0].update(rule_uuid=["x"]),
     ],
 )
 def test_a_part_that_differs_leaves_the_rest_and_warns(
