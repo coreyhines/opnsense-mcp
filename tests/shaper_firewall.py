@@ -70,6 +70,9 @@ class ShaperFirewall(CakeFirewall):
             return self._statistics()
         if endpoint == "/trafficshaper/service/reconfigure":
             self._reload()
+        if endpoint == "/trafficshaper/service/flushreload":
+            self._reload(generate=False)
+            return {"status": "ok"}
         head, _, uuid = endpoint.rpartition("/")
         if head.endswith("/del_pipe"):
             self._refuse_used_pipe(uuid)

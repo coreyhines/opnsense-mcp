@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_pipes import AddShaperPipeTool, SetShaperPipeTool
@@ -13,6 +14,8 @@ from opnsense_mcp.tools.shaper_settings import (
     search_shaper_queues,
     search_shaper_rules,
 )
+from opnsense_mcp.utils.shaper_cake import CakeState, ShaperPipe
+from opnsense_mcp.utils.shaper_module import CONFIRM_SCHEMA, gate_reload
 from opnsense_mcp.utils.shaper_mutation import (
     capture_pre_mutation_snapshot,
     finish_mutation,
@@ -79,6 +82,16 @@ def _find_by_description(
     return None
 
 
+def _with_preset_pipes(live: CakeState) -> CakeState:
+    """The shaper once the preset ran: both of its pipes exist and are enabled."""
+    pipes = dict(live.pipes)
+    for name in (DL_PIPE_DESC, UL_PIPE_DESC):
+        known = [p for p in pipes.values() if p.description.lower() == name.lower()]
+        pipe = known[0] if known else ShaperPipe(name, name, True, "none", None)
+        pipes[pipe.uuid] = replace(pipe, enabled=True)
+    return replace(live, pipes=pipes)
+
+
 def _require_tool_success(resp: dict[str, Any], step: str) -> None:
     status = resp.get("status")
     if status == TOOL_STATUS_ERROR:
@@ -105,6 +118,7 @@ class ApplyShaperPresetTool:
             "upload_mbit": {"type": "number"},
             "wan_interface": {"type": "string", "default": "wan"},
             "apply": {"type": "boolean", "default": True},
+            "confirm": CONFIRM_SCHEMA,
         },
         "required": ["download_mbit", "upload_mbit"],
     }
@@ -263,6 +277,15 @@ class ApplyShaperPresetTool:
         ul = bufferbloat_shaped_rate_mbit(ul_rate)
         apply = bool(params.get("apply", True))
         wan = str(params.get("wan_interface") or "wan")
+        change, question = await gate_reload(
+            self.client,
+            params,
+            action="shaper preset",
+            apply=apply,
+            alter=_with_preset_pipes,
+        )
+        if question is not None:
+            return question
         snapshot_id = await capture_pre_mutation_snapshot(
             self.client, description="Before bufferbloat_wan preset"
         )
@@ -374,6 +397,7 @@ class ApplyShaperPresetTool:
             self.client,
             snapshot_id=snapshot_id,
             apply=apply,
+            module_change=change,
             summary=(
                 f"**Preset `{preset}`** applied ({dl}/{ul} Mbit pipes, "
                 f"{len(actions)} step(s))."

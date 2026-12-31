@@ -8,6 +8,7 @@ import pytest
 
 from opnsense_mcp.tools.shaper_service import FlushReloadShaperTool
 from opnsense_mcp.utils import shaper_write_helpers
+from opnsense_mcp.utils.api import RequestError
 
 
 @pytest.fixture(autouse=True)
@@ -16,13 +17,23 @@ def reset_tokens() -> None:
 
 
 class Service:
-    """A shaper service that answers every request with one document."""
+    """A shaper service without os-cake that answers every POST with one document."""
 
-    def __init__(self, answer: Any) -> None:
+    def __init__(self, answer: Any, loaded: tuple[str, ...] = ("p1",)) -> None:
         self.answer = answer
+        self.loaded = loaded
         self.calls: list[tuple[str, str]] = []
 
     async def _make_request(self, method: str, endpoint: str, **kwargs: Any) -> Any:
+        if endpoint.startswith("/cake/"):
+            raise RequestError("HTTP 404: Endpoint not found")
+        if endpoint.endswith("/search_pipes"):
+            rows = [{"uuid": "p1", "enabled": "1"}, {"uuid": "p2", "enabled": "0"}]
+            return {"rows": rows, "total": 2}
+        if endpoint.endswith("/statistics"):
+            if "unreadable" in self.loaded:
+                return {"status": "failed"}
+            return {"items": [{"type": "pipe", "uuid": uuid} for uuid in self.loaded]}
         self.calls.append((method, endpoint))
         if isinstance(self.answer, Exception):
             raise self.answer
@@ -70,6 +81,17 @@ async def test_flushreload_needs_a_fresh_token_each_time() -> None:
 async def test_flushreload_reports_a_failed_or_unclear_answer(answer: Any) -> None:
     resp = await _flush(Service(answer))
     assert resp["status"] == "error"
+    assert resp["structured"]["applied"] is False
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("loaded", [(), ("unreadable",)], ids=["none", "unreadable"])
+async def test_flushreload_is_not_applied_without_the_pipes(
+    loaded: tuple[str, ...],
+) -> None:
+    """The answer covers only the last of three steps; the reload may have failed."""
+    resp = await _flush(Service({"status": "OK"}, loaded))
+    assert resp["status"] == "warning"
     assert resp["structured"]["applied"] is False
 
 

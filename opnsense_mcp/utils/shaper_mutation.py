@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+from ipaddress import ip_network
 from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.shaper_settings import (
@@ -14,6 +15,7 @@ from opnsense_mcp.tools.shaper_settings import (
 )
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.shaper_cake import (
+    CAKE_NOT_INSTALLED,
     CAKE_READ,
     READ_ERRORS,
     read_settings,
@@ -21,6 +23,13 @@ from opnsense_mcp.utils.shaper_cake import (
     verify_runtime,
 )
 from opnsense_mcp.utils.shaper_cake_restore import CakePlan, restore_cake
+from opnsense_mcp.utils.shaper_module import (
+    NO_CHANGE,
+    ModuleChange,
+    gate_reload,
+    staged_hint,
+    with_pipe,
+)
 from opnsense_mcp.utils.shaper_normalize import (
     normalize_pipe,
     normalize_queue,
@@ -48,6 +57,8 @@ from opnsense_mcp.utils.shaper_write_helpers import (
 )
 
 if TYPE_CHECKING:
+    from collections.abc import Callable
+
     from opnsense_mcp.utils.api import OPNsenseClient
     from opnsense_mcp.utils.mock_api import MockOPNsenseClient
 
@@ -170,9 +181,8 @@ async def plan_orphan_removal(
     """Live rule/queue/pipe uuids absent from *snapshot*, keyed by plural kind.
 
     This is the exact set a confirmed ``remove_orphans`` restore deletes. It
-    is computed before the restore runs: objects the restore recreates get
-    new uuids that are not in the snapshot either, and computing orphans
-    afterwards deleted them again.
+    is computed before the restore runs, so that what is confirmed is what was
+    live when the caller was asked.
     """
     live_pipes, live_queues, live_rules = await load_pipe_queue_rule_rows(client)
     live = {"pipes": live_pipes, "queues": live_queues, "rules": live_rules}
@@ -202,23 +212,12 @@ async def remove_orphan_shaper_resources(
     return deleted
 
 
-async def _add_shaper_resource(
-    client: ClientT,
-    resource: str,
-    snapshot_uuid: str,
-    payload: dict[str, Any],
-) -> tuple[str, dict[str, Any]]:
-    """POST add_<resource> and return the uuid OPNsense assigned."""
-    resp = await client._make_request(
-        "POST", f"/trafficshaper/settings/add_{resource}/", json=payload
-    )
-    _require_api_ok(f"add_{resource}", snapshot_uuid, resp)
-    new_uuid = str(resp.get("uuid") or resp.get("id") or "").strip()
-    if not new_uuid:
-        raise RuntimeError(
-            f"add_{resource} for snapshot {resource} {snapshot_uuid} returned no uuid"
-        )
-    return new_uuid, resp
+def _free_number(taken: set[str]) -> str:
+    """The first pipe or queue number not in *taken*.
+
+    OPNsense keeps the numbers below 10000 for itself.
+    """
+    return next(str(n) for n in range(10000, 65536) if str(n) not in taken)
 
 
 async def apply_snapshot_restore(
@@ -231,16 +230,22 @@ async def apply_snapshot_restore(
 ) -> tuple[list[dict[str, Any]], int]:
     """Replay *snapshot* and return ``(results, resource_updates)``.
 
-    A snapshot row still present live is replayed through ``set_*``, with every
-    field the flat view holds and without comparing first: ``get_*`` can hide a
-    stored value, which would make a needed write look unnecessary. A row
-    absent live (deleted since the snapshot) is recreated through ``add_*``,
-    in dependency order pipes, queues, rules. OPNsense assigns the recreated
-    object a new uuid, so queue ``pipe`` and rule ``target`` references to
-    it are remapped; each ``add_*`` result records ``snapshot_uuid``.
+    Every snapshot row is replayed through ``set_*`` under its own uuid, with
+    every field the flat view holds and without comparing first: ``get_*`` can
+    hide a stored value, which would make a needed write look unnecessary.
 
-    Restore used to call ``set_*`` only, which cannot bring back a deleted
-    object, so the snapshot a delete returned could not undo that delete.
+    ``set_*`` is an upsert (``setBase``, read in the 26.7.11 source): it creates a
+    record it does not know under the uuid it was sent. So a row deleted since
+    the snapshot comes back as the same object, references to it hold, and
+    restoring again finds it. Recreating through ``add_*`` gave it a new uuid,
+    and a second restore built a second chain next to the first.
+
+    What ``add_*`` would fill in is posted for a recreated row: its ``origin``,
+    and the ``number`` of a pipe or queue. The number is the snapshot's unless
+    another object got it since. A row that is still there keeps its number.
+
+    A recreated row is recorded as ``add_*`` with its ``snapshot_uuid``. The order
+    is pipes, queues, rules, as each refers to the ones before.
 
     Pipes, queues and rules are the whole model, so nothing is left for
     ``settings/set``. That endpoint also refuses a ``settings/get`` tree: its
@@ -251,7 +256,7 @@ async def apply_snapshot_restore(
 
     *orphans* is a confirmed deletion set; it is deleted after the replay.
     *results* collects steps as they complete, so a caller still holds the
-    finished steps (including created uuids) when a later step raises.
+    finished steps when a later step raises.
     """
     if not client:
         raise RuntimeError("No client available")
@@ -262,116 +267,57 @@ async def apply_snapshot_restore(
     pmap = pipe_description_map(pipe_rows)
     tmap = target_description_map(queue_rows, pipe_rows)
     live_pipes, live_queues, live_rules = await load_pipe_queue_rule_rows(client)
-    live_ids = {
-        "pipe": set(_row_uuids(live_pipes)),
-        "queue": set(_row_uuids(live_queues)),
-        "rule": set(_row_uuids(live_rules)),
-    }
-    uuid_map: dict[str, str] = {}
     resource_updates = 0
 
-    for step in plan["pipes"]:
-        uid = str(step.get("uuid") or "").strip()
-        row = step.get("search_row") or {}
-        if not uid:
-            continue
-        flat = normalize_pipe({**row, "uuid": uid})
-        if uid in live_ids["pipe"]:
-            payload = serialize_pipe_api_post(flat)
+    async def replay(
+        resource: str,
+        live_rows: list[dict[str, Any]],
+        to_post: Callable[[dict[str, Any]], dict[str, Any]],
+    ) -> None:
+        nonlocal resource_updates
+        live = set(_row_uuids(live_rows))
+        numbers = {str(row.get("number") or "") for row in live_rows}
+        rows = [step["search_row"] for step in plan[f"{resource}s"]]
+        # Numbers that other rows still to be recreated will want back.
+        wanted = {str(r.get("number") or "") for r in rows if r["uuid"] not in live}
+        for row in rows:
+            uid = str(row["uuid"]).strip()
+            post = to_post(row)
+            fields = post[resource]
+            fields.pop("number", None)
+            step: dict[str, Any] = {"action": f"set_{resource}", "uuid": uid}
+            if uid not in live:
+                step = {"action": f"add_{resource}", "uuid": uid, "snapshot_uuid": uid}
+                fields["origin"] = str(row.get("origin") or "TrafficShaper")
+                if resource != "rule":
+                    number = str(row.get("number") or "")
+                    if not number or number in numbers:
+                        number = _free_number(numbers | wanted)
+                    fields["number"] = number
+                    numbers.add(number)
             resp = await client._make_request(
-                "POST",
-                f"/trafficshaper/settings/set_pipe/{uid}",
-                json=payload,
+                "POST", f"/trafficshaper/settings/set_{resource}/{uid}", json=post
             )
-            _require_api_ok("set_pipe", uid, resp)
-            results.append({"action": "set_pipe", "uuid": uid, "result": resp})
-        else:
-            flat["uuid"] = ""
-            new_uuid, resp = await _add_shaper_resource(
-                client, "pipe", uid, serialize_pipe_api_post(flat)
-            )
-            uuid_map[uid] = new_uuid
-            pmap[new_uuid] = pmap.get(uid, new_uuid)
-            tmap[new_uuid] = tmap.get(uid, new_uuid)
-            results.append(
-                {
-                    "action": "add_pipe",
-                    "uuid": new_uuid,
-                    "snapshot_uuid": uid,
-                    "result": resp,
-                }
-            )
-        resource_updates += 1
+            _require_api_ok(step["action"], uid, resp)
+            results.append({**step, "result": resp})
+            resource_updates += 1
 
-    for step in plan["queues"]:
-        uid = str(step.get("uuid") or "").strip()
-        row = step.get("search_row") or {}
-        if not uid:
-            continue
-        flat = normalize_queue({**row, "uuid": uid})
-        pipe_ref = flat.get("pipe_uuid", "")
-        flat["pipe_uuid"] = uuid_map.get(pipe_ref, pipe_ref)
-        if uid in live_ids["queue"]:
-            payload = serialize_queue_api_post(flat, pmap)
-            resp = await client._make_request(
-                "POST",
-                f"/trafficshaper/settings/set_queue/{uid}",
-                json=payload,
-            )
-            _require_api_ok("set_queue", uid, resp)
-            results.append({"action": "set_queue", "uuid": uid, "result": resp})
-        else:
-            flat["uuid"] = ""
-            new_uuid, resp = await _add_shaper_resource(
-                client, "queue", uid, serialize_queue_api_post(flat, pmap)
-            )
-            uuid_map[uid] = new_uuid
-            tmap[new_uuid] = tmap.get(uid, new_uuid)
-            results.append(
-                {
-                    "action": "add_queue",
-                    "uuid": new_uuid,
-                    "snapshot_uuid": uid,
-                    "result": resp,
-                }
-            )
-        resource_updates += 1
-
-    for step in plan["rules"]:
-        uid = str(step.get("uuid") or "").strip()
-        row = step.get("search_row") or {}
-        if not uid:
-            continue
-        flat = normalize_rule({**row, "uuid": uid})
-        target_ref = flat.get("target_uuid", "")
-        flat["target_uuid"] = uuid_map.get(target_ref, target_ref)
-        if uid in live_ids["rule"]:
-            payload = serialize_rule_api_post(flat, tmap)
-            resp = await client._make_request(
-                "POST",
-                f"/trafficshaper/settings/set_rule/{uid}",
-                json=payload,
-            )
-            _require_api_ok("set_rule", uid, resp)
-            results.append({"action": "set_rule", "uuid": uid, "result": resp})
-        else:
-            flat["uuid"] = ""
-            new_uuid, resp = await _add_shaper_resource(
-                client, "rule", uid, serialize_rule_api_post(flat, tmap)
-            )
-            uuid_map[uid] = new_uuid
-            results.append(
-                {
-                    "action": "add_rule",
-                    "uuid": new_uuid,
-                    "snapshot_uuid": uid,
-                    "result": resp,
-                }
-            )
-        resource_updates += 1
+    await replay(
+        "pipe", live_pipes, lambda row: serialize_pipe_api_post(normalize_pipe(row))
+    )
+    await replay(
+        "queue",
+        live_queues,
+        lambda row: serialize_queue_api_post(normalize_queue(row), pmap),
+    )
+    await replay(
+        "rule",
+        live_rules,
+        lambda row: serialize_rule_api_post(normalize_rule(row), tmap),
+    )
 
     if cake is not None:
-        resource_updates += await restore_cake(client, cake, uuid_map, results)
+        resource_updates += await restore_cake(client, cake, results)
 
     if orphans:
         await remove_orphan_shaper_resources(client, orphans, results)
@@ -455,7 +401,7 @@ def orphaned_kernel_pipes(
     return sorted(orphans)
 
 
-async def _kernel_sync_fields(client: ClientT) -> tuple[dict[str, Any], list[str]]:
+async def kernel_sync_fields(client: ClientT) -> tuple[dict[str, Any], list[str]]:
     """Compare the running shaper against the config after an apply.
 
     Returns the structured fields and any hints. A failure to check is not a
@@ -473,9 +419,14 @@ async def _kernel_sync_fields(client: ClientT) -> tuple[dict[str, Any], list[str
             "Could not read the running shaper to verify the apply."
         ]
 
-    orphans = orphaned_kernel_pipes(
-        statistics if isinstance(statistics, dict) else {}, pipes
-    )
+    # A failed read is {"status": "failed"} at HTTP 200, without items.
+    if not isinstance(statistics, dict) or not isinstance(
+        statistics.get("items"), list
+    ):
+        return {"kernel_in_sync": None}, [
+            "Could not read the running shaper to verify the apply."
+        ]
+    orphans = orphaned_kernel_pipes(statistics, pipes)
     if not orphans:
         return {"kernel_in_sync": True}, []
 
@@ -494,6 +445,212 @@ async def _kernel_sync_fields(client: ClientT) -> tuple[dict[str, Any], list[str
     )
 
 
+async def loaded_pipe_fields(client: ClientT) -> dict[str, Any]:
+    """Whether every enabled pipe is in the running shaper, for a flush and reload."""
+    try:
+        statistics = await client._make_request(
+            "GET", "/trafficshaper/service/statistics"
+        )
+        pipes = await _search_rows(client, "/trafficshaper/settings/search_pipes")
+        loaded = {
+            str(item.get("uuid") or "")
+            for item in statistics["items"]
+            if item.get("type") == "pipe"
+        }
+    except Exception as exc:  # noqa: BLE001
+        logger.exception("Could not verify the running shaper after a reload")
+        reason = f"the running shaper could not be read ({type(exc).__name__})"
+        return {"applied": False, "missing_pipes": None, "reason": reason}
+    missing = [
+        flat["uuid"]
+        for flat in map(normalize_pipe, pipes)
+        if flat["enabled"] and flat["uuid"] not in loaded
+    ]
+    fields: dict[str, Any] = {
+        "applied": not missing,
+        "missing_pipes": missing,
+        # Only that the pipes are there is compared, not their values.
+        "not_checked": ["pipe values", "queues", "rules"],
+    }
+    if missing:
+        fields["reason"] = f"pipe(s) {', '.join(missing)} are not loaded"
+    return fields
+
+
+def _port_range(term: str) -> tuple[int, int] | None:
+    """The ends of a numeric port or port range."""
+    low, _, high = term.partition("-")
+    if not low.isdigit() or not (high or low).isdigit():
+        return None
+    return int(low), int(high or low)
+
+
+def _networks(term: str, other: str) -> tuple[Any, Any] | None:
+    """Both terms as networks, or None when one is a name."""
+    try:
+        return ip_network(term, strict=False), ip_network(other, strict=False)
+    except ValueError:
+        return None
+
+
+def _within(inner: str, outer: str) -> bool:
+    """Whether one address or port term lies within another; equal counts."""
+    if inner == outer:
+        return True
+    ports = _port_range(inner), _port_range(outer)
+    if ports[0] and ports[1]:
+        return ports[1][0] <= ports[0][0] and ports[0][1] <= ports[1][1]
+    nets = _networks(inner, outer)
+    return bool(
+        nets and nets[0].version == nets[1].version and nets[0].subnet_of(nets[1])
+    )
+
+
+def _apart(term: str, other: str) -> bool:
+    """Whether two address terms surely share no address."""
+    nets = _networks(term, other)
+    return bool(
+        nets and (nets[0].version != nets[1].version or not nets[0].overlaps(nets[1]))
+    )
+
+
+def _terms(value: Any) -> list[str]:
+    """The comma-separated terms of an address or port field."""
+    items = value if isinstance(value, list) else str(value or "").split(",")
+    return [str(item).strip() for item in items]
+
+
+def _all_within(inner: Any, outer: Any) -> bool:
+    """Whether every term of *inner* lies within a term of *outer*."""
+    wide = _terms(outer)
+    if wide in ([""], ["any"]):
+        return True
+    return all(any(_within(term, other) for other in wide) for term in _terms(inner))
+
+
+def _address_covers(rule: dict[str, Any], other: dict[str, Any], name: str) -> bool:
+    """Whether *rule* matches every address *other* does, in source or destination."""
+    wide, narrow = rule.get(name), other.get(name)
+    if rule.get(f"{name}_not"):
+        if other.get(f"{name}_not"):
+            return _all_within(wide, narrow)
+        return all(_apart(a, b) for a in _terms(wide) for b in _terms(narrow))
+    if other.get(f"{name}_not"):
+        return wide == "any"
+    return _all_within(narrow, wide)
+
+
+def _ways(rule: dict[str, Any]) -> list[tuple[Any, Any]]:
+    """The (receiving, sending) interfaces a rule is generated for; None is any."""
+    one, two = rule.get("interface"), rule.get("interface2") or None
+    into, out = (one, two), (two, one)
+    return {"in": [into], "out": [out]}.get(str(rule.get("direction")), [into, out])
+
+
+def _covers(rule: dict[str, Any], other: dict[str, Any]) -> bool:
+    """Whether *rule* matches all traffic *other* does, as ipfw.conf writes them.
+
+    Host names and aliases only count when they are the same on both sides.
+    """
+    for way in _ways(other):
+        if not any(
+            wide[0] in (None, way[0]) and wide[1] in (None, way[1])
+            for wide in _ways(rule)
+        ):
+            return False
+    proto, narrower = str(rule.get("proto")), str(other.get("proto"))
+    acks = ("tcp_ack", "tcp_ack_not")
+    if proto not in ("ip", narrower) and not (proto == "tcp" and narrower in acks):
+        return False
+    # The generated rule says "iplen 1-N".
+    if rule.get("iplen") and rule["iplen"] < (other.get("iplen") or 65536):
+        return False
+    return all(
+        (
+            _all_within(other.get("dscp"), rule.get("dscp")),
+            _address_covers(rule, other, "source"),
+            _address_covers(rule, other, "destination"),
+            _all_within(other.get("source_port"), rule.get("source_port")),
+            _all_within(other.get("destination_port"), rule.get("destination_port")),
+        )
+    )
+
+
+def rules_ahead(
+    restored: list[dict[str, Any]], live: list[dict[str, Any]], targets: set[str]
+) -> list[dict[str, str]]:
+    """Rules not in a snapshot that take the traffic of one that is.
+
+    *restored* and *live* are rows of ``search_rules``, *targets* the pipes and
+    queues in use: OPNsense generates no rule for one that is off.
+
+    Until 1.4.0 a restore gave a deleted chain new uuids. Restoring the same
+    snapshot again adds the old chain beside that copy, whose rule has the same
+    match and sequence and can come first. With equal sequences the order is not
+    known here, so both count.
+    """
+    uuids = {str(row.get("uuid") or "") for row in restored}
+    rules: list[dict[str, Any]] = [dict(normalize_rule(row)) for row in live]
+    rules = [r for r in rules if r["enabled"] and r["target_uuid"] in targets]
+    return [
+        {"rule": extra["uuid"], "restored_rule": rule["uuid"]}
+        for rule in rules
+        if rule["uuid"] in uuids
+        for extra in rules
+        if extra["uuid"] not in uuids
+        and extra["target_uuid"] != rule["target_uuid"]
+        and (extra["sequence"] or 0) <= (rule["sequence"] or 0)
+        and _covers(extra, rule)
+    ]
+
+
+async def beside_snapshot(
+    client: ClientT, snapshot: dict[str, Any]
+) -> tuple[dict[str, Any], str]:
+    """What a finished restore left beside the snapshot, and why it is not live.
+
+    The second value is empty unless a rule outside the snapshot takes the traffic
+    of a restored one, or that could not be checked.
+    """
+    try:
+        extra = await plan_orphan_removal(client, snapshot)
+        pipes, queues, live = await load_pipe_queue_rule_rows(client)
+        restored = list(snapshot.get("search_rules") or [])
+        if not set(_row_uuids(restored)) <= set(_row_uuids(live)):
+            raise RuntimeError("a restored rule is missing")
+        targets = {p["uuid"] for p in map(normalize_pipe, pipes) if p["enabled"]}
+        targets |= {
+            q["uuid"]
+            for q in map(normalize_queue, queues)
+            if q["enabled"] and q["pipe_uuid"] in targets
+        }
+        ahead = rules_ahead(restored, live, targets)
+    except Exception:  # noqa: BLE001
+        logger.exception("Could not read the shaper after a restore")
+        return {"not_in_snapshot": None, "rules_ahead": None}, (
+            "The restored rules could not be read back, so whether another rule "
+            "takes their traffic is not known."
+        )
+    fields = {
+        "not_in_snapshot": {kind: uuids for kind, uuids in extra.items() if uuids},
+        "rules_ahead": ahead,
+    }
+    if not ahead:
+        return fields, ""
+    names = ", ".join(sorted({pair["rule"] for pair in ahead}))
+    return fields, (
+        f"Rule(s) {names} are not in the snapshot and match the same traffic first, "
+        "so it does not reach the restored pipe. An earlier restore by version "
+        "1.4.0 can have left them. Nothing was deleted: compare `rules_ahead` and "
+        "`not_in_snapshot`, then delete or disable them, or restore again with "
+        "remove_orphans=true, which lists what it deletes and asks first."
+    )
+
+
+# Never compared with the running shaper: only that a deleted pipe is gone.
+_UNCHECKED = ("pipes", "queues", "rules")
+
+
 async def finish_mutation(
     client: ClientT,
     *,
@@ -505,6 +662,8 @@ async def finish_mutation(
     status: str = "success",
     verify_kernel: bool = False,
     verify_cake: CakePlan | None = None,
+    module_change: ModuleChange = NO_CHANGE,
+    not_live: str = "",
 ) -> dict[str, Any]:
     """Apply reconfigure when requested and return standard tool envelope.
 
@@ -512,8 +671,17 @@ async def finish_mutation(
     shaper before it is reported as done. A delete used to report
     ``applied: true`` while the kernel still held the pipe.
 
-    With ``verify_cake``, the same goes for CAKE: its plugin leaves a pipe on
-    its own scheduler without failing the reload.
+    The same goes for CAKE after every apply: its plugin leaves a pipe on its own
+    scheduler without failing the reload, whatever the write was about. Without
+    the plugin there is nothing to check. ``verify_cake`` is what a restore wrote.
+    ``module_change`` is what the caller confirmed, or would have to; the loaded
+    module is then checked too, and otherwise ``subtick`` is in ``not_checked``.
+
+    ``not_live`` is a reason the caller found for the change not to take effect.
+
+    Nothing compares the values of pipes, queues and rules with the running
+    shaper: for those ``applied`` means that OPNsense accepted the reload, and
+    ``not_checked`` names them.
 
     A reconfigure that does not apply is reported, not raised: the change
     stays staged, ``applied`` is false and ``apply_error`` carries the
@@ -531,7 +699,11 @@ async def finish_mutation(
             # that is already gone.
             logger.warning("Shaper change staged but not applied: %s", exc)
             apply_error = str(exc)
-    merged = {**structured, **pending_apply_fields(apply, reconfigure_result)}
+    merged = {
+        **structured,
+        **module_change.fields(),
+        **pending_apply_fields(apply, reconfigure_result),
+    }
     if apply_error:
         merged["apply_error"] = apply_error
     final_status = status
@@ -539,8 +711,12 @@ async def finish_mutation(
         final_status = TOOL_STATUS_WARNING
 
     all_hints = list(hints or [])
+    if not apply:
+        all_hints.extend(staged_hint(module_change))
+    if merged["applied"]:
+        merged["not_checked"] = list(_UNCHECKED)
     if verify_kernel and merged.get("applied"):
-        sync_fields, sync_hints = await _kernel_sync_fields(client)
+        sync_fields, sync_hints = await kernel_sync_fields(client)
         merged.update(sync_fields)
         all_hints.extend(sync_hints)
         # Reconfigure accepted the config, but applied means the runtime
@@ -550,20 +726,34 @@ async def finish_mutation(
             merged["applied"] = False
             final_status = TOOL_STATUS_WARNING
 
-    if verify_cake is not None and reconfigure_result is not None:
+    if reconfigure_result is not None:
+        plan = verify_cake or CakePlan(module=module_change)
+        check_subtick = plan.changes_general or bool(plan.module)
         fields, cake_hints = await verify_runtime(
             client,
-            released=verify_cake.released,
-            check_subtick=verify_cake.changes_general or bool(verify_cake.module),
+            released=None,
+            check_subtick=check_subtick,
+            written=plan.written,
         )
-        all_hints.extend(cake_hints)
         live = fields.pop("applied")
-        merged["cake_verification"] = fields
-        if not live:
+        missing = fields.get("availability") == CAKE_NOT_INSTALLED
+        if verify_cake or module_change or not missing:
+            merged["cake_verification"] = fields
+            all_hints.extend(cake_hints)
+            if not check_subtick:
+                merged.setdefault("not_checked", []).append("subtick")
+            if not live:
+                merged["config_applied"] = True
+                merged["applied"] = False
+                final_status = TOOL_STATUS_WARNING
+                all_hints.append(f"CAKE is not confirmed live: {fields['reason']}")
+
+    if not_live:
+        if merged.get("applied"):
             merged["config_applied"] = True
-            merged["applied"] = False
-            final_status = TOOL_STATUS_WARNING
-            all_hints.append(f"CAKE is not confirmed live: {fields['reason']}")
+        merged["applied"] = False
+        final_status = TOOL_STATUS_WARNING
+        all_hints.append(not_live)
 
     return build_mutation_response(
         merged,
@@ -597,6 +787,16 @@ async def toggle_shaper_resource(
     endpoint = f"/trafficshaper/settings/toggle_{resource}/{uuid}"
     if wanted is not None:
         endpoint = f"{endpoint}/{int(wanted)}"
+    apply = bool(params.get("apply", True))
+    change, question = await gate_reload(
+        client,
+        params,
+        action=f"toggle {resource}",
+        apply=apply,
+        alter=with_pipe(uuid, enabled=wanted) if resource == "pipe" else None,
+    )
+    if question is not None:
+        return question
     try:
         snapshot_id = await capture_pre_mutation_snapshot(
             client, description=f"Before toggle {resource} {uuid}"
@@ -625,7 +825,8 @@ async def toggle_shaper_resource(
     return await finish_mutation(
         client,
         snapshot_id=snapshot_id,
-        apply=bool(params.get("apply", True)),
+        apply=apply,
+        module_change=change,
         summary=(
             f"**{resource.capitalize()}** `{uuid}` is "
             f"{state if changed else f'already {state}'}."

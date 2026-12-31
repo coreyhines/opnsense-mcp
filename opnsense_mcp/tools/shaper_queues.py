@@ -23,6 +23,11 @@ from opnsense_mcp.utils.shaper_fields import (
     refused_field_response,
     update_properties,
 )
+from opnsense_mcp.utils.shaper_module import (
+    CONFIRM_SCHEMA,
+    confirm_delete,
+    gate_reload,
+)
 from opnsense_mcp.utils.shaper_mutation import (
     TOGGLE_ENABLED_SCHEMA,
     capture_pre_mutation_snapshot,
@@ -299,6 +304,7 @@ class AddShaperQueueTool:
         "properties": {
             **create_properties(QUEUE_FIELDS),
             "apply": {"type": "boolean", "default": True},
+            "confirm": CONFIRM_SCHEMA,
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
         },
@@ -332,6 +338,14 @@ class AddShaperQueueTool:
                     structured={"error": "pipe_uuid not found", "pipe_uuid": pipe_uuid},
                     summary=f"**Error:** Pipe `{pipe_uuid}` not found.",
                 )
+            change, question = await gate_reload(
+                self.client,
+                params,
+                action="add queue",
+                apply=apply,
+            )
+            if question is not None:
+                return question
             snapshot_id = await mutation_snapshot_for_tool(
                 self.client,
                 params,
@@ -357,6 +371,7 @@ class AddShaperQueueTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=f"**Added queue** `{flat.get('description')}` (UUID `{queue_uuid}`).",
@@ -373,6 +388,7 @@ class SetShaperQueueTool:
             "uuid": {"type": "string"},
             **update_properties(QUEUE_FIELDS),
             "apply": {"type": "boolean", "default": True},
+            "confirm": CONFIRM_SCHEMA,
             "mutation_snapshot_id": {"type": "string"},
             "capture_snapshot": {"type": "boolean", "default": True},
         },
@@ -423,6 +439,14 @@ class SetShaperQueueTool:
                     },
                     summary=f"**Error:** Pipe `{proposed['pipe_uuid']}` not found.",
                 )
+            change, question = await gate_reload(
+                self.client,
+                params,
+                action="set queue",
+                apply=apply,
+            )
+            if question is not None:
+                return question
             snapshot_id = await mutation_snapshot_for_tool(
                 self.client,
                 params,
@@ -450,6 +474,7 @@ class SetShaperQueueTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=f"**Updated queue** `{uuid}`.",
@@ -465,6 +490,7 @@ class ToggleShaperQueueTool:
         "properties": {
             "uuid": {"type": "string"},
             "enabled": TOGGLE_ENABLED_SCHEMA,
+            "confirm": CONFIRM_SCHEMA,
             "apply": {
                 "type": "boolean",
                 "default": True,
@@ -509,15 +535,11 @@ class DeleteShaperQueueTool:
                 structured={"error": "client and uuid required"},
                 summary="**Error:** Client and `uuid` required.",
             )
-        if not validate_delete_confirm_token("queue", uuid, str(confirm or "")):
-            token_info = issue_delete_confirm_token("queue", uuid)
-            return make_tool_response(
-                status=TOOL_STATUS_CONFIRMATION_REQUIRED,
-                structured={
-                    "confirm_token": token_info["token"],
-                },
-                summary=f"**Confirmation required.** {token_info['message']}",
-            )
+        change, question = await confirm_delete(
+            self.client, "queue", uuid, confirm, apply=apply
+        )
+        if question is not None:
+            return question
         try:
             snapshot_id = await capture_pre_mutation_snapshot(
                 self.client, description=f"Before delete queue {uuid}"
@@ -539,6 +561,7 @@ class DeleteShaperQueueTool:
             )
         return await finish_mutation(
             self.client,
+            module_change=change,
             snapshot_id=snapshot_id,
             apply=apply,
             summary=f"**Deleted queue** `{uuid}`.",

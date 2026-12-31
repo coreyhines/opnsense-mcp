@@ -22,6 +22,8 @@ from __future__ import annotations
 
 from typing import Any
 
+from opnsense_mcp.utils.api import RequestError
+
 # A live pipe carries the uuid of its config object. The orphan left behind by
 # a delete does not: reconfigure removed the config row but not the kernel
 # object, so nothing ties the running pipe back to a uuid any more.
@@ -90,6 +92,8 @@ class _Client:
 
     async def _make_request(self, method: str, endpoint: str, **kwargs: Any) -> Any:
         self.calls.append(endpoint)
+        if endpoint.startswith("/cake/"):
+            raise RequestError("HTTP 404: Endpoint not found")
         if "search_pipes" in endpoint:
             return {"rows": [LIVE_CONFIG_ROW], "rowCount": 1}
         if "search_queues" in endpoint or "search_rules" in endpoint:
@@ -201,9 +205,9 @@ def test_the_hint_does_not_name_the_call_that_left_the_orphan() -> None:
     """
     import asyncio
 
-    from opnsense_mcp.utils.shaper_mutation import _kernel_sync_fields
+    from opnsense_mcp.utils.shaper_mutation import kernel_sync_fields
 
-    _fields, hints = asyncio.run(_kernel_sync_fields(_Client(orphan=True)))
+    _fields, hints = asyncio.run(kernel_sync_fields(_Client(orphan=True)))
     hint = " ".join(hints)
 
     assert "ipfw pipe 10002 delete" in hint

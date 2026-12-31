@@ -49,6 +49,12 @@ def call(client: Any, action: str, **params: Any) -> dict[str, Any]:
     return asyncio.run(group["shaper"].execute({"action": action, **params}))
 
 
+def confirmed(client: Any, action: str, **params: Any) -> dict[str, Any]:
+    """Ask, then repeat the call with the token."""
+    token = call(client, action, **params)["confirm_token"]
+    return call(client, action, **params, confirm=token)
+
+
 def body(result: dict[str, Any]) -> dict[str, Any]:
     """The structured part of an answer."""
     return result["structured"]
@@ -199,7 +205,7 @@ def test_another_entrys_pipe_off_cake_is_not_applied(firewall: CakeFirewall) -> 
 )
 def test_unreadable_status_is_unverified(firewall: CakeFirewall, answer: Any) -> None:
     firewall.status_answer = answer
-    result = call(firewall, "create_cake", pipe=UP)
+    result = confirmed(firewall, "create_cake", pipe=UP)
 
     assert result["status"] == "warning"
     assert body(result)["applied"] is False
@@ -209,7 +215,7 @@ def test_unreadable_status_is_unverified(firewall: CakeFirewall, answer: Any) ->
 
 def test_status_request_failing_is_unverified(firewall: CakeFirewall) -> None:
     firewall.http_errors = {"/cake/service/status": 500}
-    result = call(firewall, "create_cake", pipe=UP)
+    result = confirmed(firewall, "create_cake", pipe=UP)
 
     assert result["status"] == "warning"
     assert body(result)["applied"] is False
@@ -370,7 +376,7 @@ def test_update_changes_only_what_was_passed(firewall: CakeFirewall) -> None:
     expected = {**before, "diffserv": "besteffort"}
     assert firewall.posts()[0] == (
         f"/cake/settings/set_pipe/{DOWN_ENTRY}",
-        {"pipe": expected},
+        {"pipe": {"diffserv": "besteffort"}},
     )
     assert firewall.entries[DOWN_ENTRY] == expected
     assert body(result)["previous"]["diffserv"] == "diffserv4"
@@ -423,6 +429,93 @@ def test_kernel_still_running_the_old_values_is_not_applied(
 
     assert body(mode)["applied"] is False
     assert body(number)["applied"] is False
+
+
+OVERHEAD = {"overhead", "mpu", "framing"}
+STUCK = [
+    pytest.param({"memlimit": 64}, {"memlimit"}, id="memlimit"),
+    pytest.param({"clear_fields": ["memlimit"]}, {"memlimit"}, id="no-memlimit"),
+    pytest.param({"clear_fields": ["overhead"]}, {"overhead"}, id="no-overhead"),
+    pytest.param(
+        {"link": "pppoe-ptm", "clear_fields": ["overhead", "mpu", "framing"]},
+        OVERHEAD,
+        id="link",
+    ),
+    pytest.param(
+        {"clear_fields": ["link", "overhead", "mpu"]}, {"overhead", "mpu"}, id="no-link"
+    ),
+]
+
+
+@pytest.mark.parametrize(("change", "names"), STUCK)
+def test_a_value_the_kernel_did_not_take_is_named(
+    firewall: CakeFirewall, change: dict[str, Any], names: set[str]
+) -> None:
+    """memlimit, link and an emptied overhead used to pass without a comparison."""
+    firewall.kernel_stuck = True
+    result = call(firewall, "update_cake", uuid=DOWN_ENTRY, **change)
+
+    assert result["status"] == "warning"
+    assert body(result)["applied"] is False
+    assert body(result)["verification"] == "mismatch"
+    assert set(body(result)["problems"][0]["fields"]) == names
+
+
+@pytest.mark.parametrize("link", [k for k in CAKE_OPTIONS["link"] if k])
+def test_every_link_preset_is_recognised_in_the_kernels_line(
+    firewall: CakeFirewall, link: str
+) -> None:
+    result = call(
+        firewall,
+        "update_cake",
+        uuid=DOWN_ENTRY,
+        link=link,
+        clear_fields=["overhead", "mpu", "framing"],
+    )
+
+    assert body(result)["applied"] is True, result
+    assert body(result)["not_checked"] == []
+
+
+def test_values_of_a_disabled_entry_are_named_as_not_checked(
+    firewall: CakeFirewall,
+) -> None:
+    firewall.entries[DOWN_ENTRY]["enabled"] = "0"
+    firewall._reload()
+    result = call(firewall, "update_cake", uuid=DOWN_ENTRY, diffserv="besteffort")
+
+    assert firewall.entries[DOWN_ENTRY]["diffserv"] == "besteffort"
+    assert result["status"] == "warning"
+    assert body(result)["applied"] is False
+    assert body(result)["verification"] == "partial"
+    assert body(result)["not_checked"] == ["diffserv"]
+
+
+@pytest.mark.parametrize("change", [{"release_us": 500}, {"keep_tag": True}], ids=str)
+def test_subtick_details_without_the_fork_are_named_as_not_checked(
+    firewall: CakeFirewall, change: dict[str, Any]
+) -> None:
+    result = call(firewall, "update_cake_settings", **change)
+
+    assert body(result)["applied"] is False
+    assert body(result)["verification"] == "partial"
+    assert body(result)["not_checked"] == list(change)
+
+
+def test_a_write_changed_by_someone_else_before_the_check_is_not_applied(
+    firewall: CakeFirewall,
+) -> None:
+    original = firewall._reload
+
+    def reload_after_another_edit() -> None:
+        firewall.entries[DOWN_ENTRY]["diffserv"] = "precedence"
+        original()
+
+    firewall._reload = reload_after_another_edit  # type: ignore[method-assign]
+    result = call(firewall, "update_cake", uuid=DOWN_ENTRY, diffserv="besteffort")
+
+    assert body(result)["applied"] is False
+    assert body(result)["problems"][0]["fields"] == ["diffserv"]
 
 
 def test_disable_works_on_a_pipe_that_could_not_be_enabled(
@@ -508,23 +601,15 @@ def test_deleted_pipe_still_on_cake_is_not_applied(firewall: CakeFirewall) -> No
 
 
 def test_subtick_on_verifies_the_fork_and_warns(firewall: CakeFirewall) -> None:
-    result = call(firewall, "update_cake_settings", subtick=True)
+    asked = call(firewall, "update_cake_settings", subtick=True)
+    assert any("dummynet-st, a beta fork" in hint for hint in asked["hints"])
+    result = confirmed(firewall, "update_cake_settings", subtick=True)
 
     assert body(result)["applied"] is True
     assert firewall.fork_loaded is True
-    assert any("dummynet-st, a beta fork" in hint for hint in result["hints"])
     assert firewall.posts()[0] == (
         "/cake/settings/set",
-        {
-            "cake": {
-                "general": {
-                    "subtick": "1",
-                    "release_us": "250",
-                    "subtick_scope": "cake",
-                    "keep_tag": "0",
-                }
-            }
-        },
+        {"cake": {"general": {"subtick": "1"}}},
     )
 
 
@@ -543,9 +628,9 @@ def test_subtick_falling_back_to_the_stock_module_is_not_applied(
 def test_subtick_off_with_the_fork_still_loaded_is_not_applied(
     firewall: CakeFirewall,
 ) -> None:
-    call(firewall, "update_cake_settings", subtick=True)
+    confirmed(firewall, "update_cake_settings", subtick=True)
     firewall.kernel_stuck = True
-    result = call(firewall, "update_cake_settings", subtick=False)
+    result = confirmed(firewall, "update_cake_settings", subtick=False)
 
     assert body(result)["applied"] is False
 
@@ -554,10 +639,10 @@ def test_subtick_with_nothing_to_load_it_for(firewall: CakeFirewall) -> None:
     firewall.entries.clear()
     firewall._reload()
     idle = call(firewall, "update_cake_settings", subtick=True)
-    everywhere = call(firewall, "update_cake_settings", subtick_scope="all")
+    everywhere = confirmed(firewall, "update_cake_settings", subtick_scope="all")
 
     assert body(idle)["applied"] is True
-    assert len(idle["hints"]) == 2
+    assert any("Nothing needs dummynet-st yet" in hint for hint in idle["hints"])
     assert body(everywhere)["applied"] is True
     assert firewall.fork_loaded is True
 
@@ -565,7 +650,7 @@ def test_subtick_with_nothing_to_load_it_for(firewall: CakeFirewall) -> None:
 def test_release_interval_is_compared_with_the_kernels(
     firewall: CakeFirewall,
 ) -> None:
-    call(firewall, "update_cake_settings", subtick=True)
+    confirmed(firewall, "update_cake_settings", subtick=True)
     capped = call(firewall, "update_cake_settings", release_us=5000)
     firewall.kernel_stuck = True
     stale = call(firewall, "update_cake_settings", release_us=100)
@@ -576,7 +661,7 @@ def test_release_interval_is_compared_with_the_kernels(
 
 def test_keep_tag_held_back_by_a_rule_is_not_applied(firewall: CakeFirewall) -> None:
     firewall.keep_tag_blockers = ["shaper rule Up also acts on output"]
-    result = call(firewall, "update_cake_settings", subtick=True, keep_tag=True)
+    result = confirmed(firewall, "update_cake_settings", subtick=True, keep_tag=True)
 
     assert body(result)["applied"] is False
     assert "shaper rule Up" in body(result)["reason"]

@@ -85,6 +85,29 @@ ENTRY_FIELDS: tuple[str, ...] = (
     "description",
 )
 
+# What each link type stands for: overhead, mpu and framing. From cake_presets[]
+# of the plugin's dnctl patch (ipfw-cake.patch, os-cake 1.5.20); 0 where the patch
+# leaves the mpu alone. dnctl prints only these numbers, never the name.
+LINK_PRESETS: dict[str, tuple[int, int, str]] = {
+    "ethernet": (38, 84, "noatm"),
+    "docsis": (18, 64, "noatm"),
+    "pppoe-ptm": (30, 0, "ptm"),
+    "bridged-ptm": (22, 0, "ptm"),
+    "pppoe-vcmux": (32, 0, "atm"),
+    "pppoe-llcsnap": (40, 0, "atm"),
+    "pppoa-vcmux": (10, 0, "atm"),
+    "pppoa-llc": (14, 0, "atm"),
+    "bridged-vcmux": (24, 0, "atm"),
+    "bridged-llcsnap": (32, 0, "atm"),
+    "ipoa-vcmux": (8, 0, "atm"),
+    "ipoa-llcsnap": (16, 0, "atm"),
+    "conservative": (48, 0, "atm"),
+}
+# Entry fields with a counterpart in dnctl's CAKE line.
+KERNEL_FIELDS: tuple[str, ...] = tuple(
+    name for name in (*BOOLEANS, *OPTIONS, *RANGES) if name != "enabled"
+)
+
 GENERAL_OPTIONS: dict[str, tuple[str, ...]] = {"subtick_scope": ("cake", "all")}
 GENERAL_RANGES: dict[str, tuple[int, int]] = {"release_us": (10, 10000)}
 GENERAL_BOOLEANS: tuple[str, ...] = ("subtick", "keep_tag")
@@ -507,12 +530,20 @@ def config_differences(row: dict[str, str], config: str) -> list[str]:
 
     The line is ``CAKE <diffserv> <isolation> target ... ECN|NoECN [wash]
     [ack-filter[-aggressive]] [ingress] [memlimit nK] [overhead n mpu n
-    framing]``. A link preset is not checked, as only its resulting numbers
-    are printed, and neither is the memory limit.
+    framing]``. A link type is printed as the numbers it stands for, so a
+    difference is reported under the field that decided the number.
     """
     words = config.split()
     if len(words) < 3:
         return ["config"]
+
+    def after(word: str, offset: int = 1) -> str:
+        at = words.index(word) + offset if word in words else len(words)
+        return words[at] if at < len(words) else ""
+
+    memlimit = _int_or_none(row.get("memlimit"))
+    # The wrapper lowers a larger limit, which models before 1.3.3 allowed.
+    limit = f"{min(memlimit, RANGES['memlimit'][1]) * 1024}K" if memlimit else ""
     shown = {
         "diffserv": words[1],
         "isolation": words[2],
@@ -521,42 +552,48 @@ def config_differences(row: dict[str, str], config: str) -> list[str]:
         "ingress": "1" if "ingress" in words else "0",
         "ack_filter": next((w for w in words if w in OPTIONS["ack_filter"]), ""),
     }
-    # The overhead clause is left out when it would change nothing.
-    link = {"overhead": "0", "mpu": "0", "framing": "noatm"}
-    if "overhead" in words:
-        at = words.index("overhead")
-        if len(words) >= at + 5:
-            link = {
-                "overhead": words[at + 1],
-                "mpu": words[at + 3],
-                "framing": words[at + 4],
-            }
     differing = [name for name, value in shown.items() if row.get(name, "") != value]
-    differing += [
-        name for name, value in link.items() if row.get(name) not in (None, "", value)
-    ]
+    if after("memlimit") != limit:
+        differing.append("memlimit")
+
+    preset = LINK_PRESETS.get(row.get("link", ""), (0, 0, "noatm"))
+    # The overhead clause is left out when it would change nothing.
+    running = (
+        (after("overhead"), after("overhead", 3), after("overhead", 4))
+        if "overhead" in words
+        else ("0", "0", "noatm")
+    )
+    for name, default, value in zip(
+        ("overhead", "mpu", "framing"), preset, running, strict=True
+    ):
+        if (row.get(name) or str(default)) != value:
+            differing.append(name)
     return differing
 
 
 def runtime_problems(
-    state: CakeState, status: dict[str, Any], released: set[str]
+    state: CakeState,
+    status: dict[str, Any],
+    released: set[str],
+    off: set[str] | None = None,
 ) -> list[dict[str, Any]]:
     """Where the kernel disagrees with the stored entries; empty when it agrees.
 
     *released* holds the uuids of pipes that a delete, a disable or a move
-    took off CAKE.
+    took off CAKE. A pipe in *off* need not run, so its entry may be idle.
     """
     running = cake_schedulers(status)
     problems: list[dict[str, Any]] = []
     wanted: set[str] = set()
 
-    def report(pipe_uuid: str, problem: str) -> None:
+    def report(pipe_uuid: str, problem: str, **extra: Any) -> None:
         pipe = state.pipes.get(pipe_uuid)
         problems.append(
             {
                 "pipe": pipe_uuid or None,
                 "pipe_number": pipe.number if pipe else None,
                 "problem": problem,
+                **extra,
             }
         )
 
@@ -569,6 +606,8 @@ def runtime_problems(
         elif pipe.number is None:
             report(pipe_uuid, "the pipe's kernel number is unknown")
         elif pipe.number not in running:
+            if off and pipe_uuid in off:
+                continue
             why = ""
             if not pipe.enabled:
                 why = ": the shaper pipe is disabled"
@@ -582,6 +621,7 @@ def runtime_problems(
                     pipe_uuid,
                     f"CAKE runs with other values for {', '.join(differing)}: "
                     f"{running[pipe.number]}",
+                    fields=differing,
                 )
 
     for pipe_uuid in sorted(released - wanted):
@@ -647,31 +687,138 @@ def subtick_problems(state: CakeState, status: dict[str, Any]) -> list[dict[str,
     return problems
 
 
+@dataclass
+class Written:
+    """What a write stored, to look for in the running shaper afterwards."""
+
+    # Entry uuid to the fields written on it.
+    entries: dict[str, dict[str, str]] = field(default_factory=dict)
+    general: dict[str, str] = field(default_factory=dict)
+
+
+def _stored_problems(state: CakeState, written: Written) -> list[dict[str, Any]]:
+    """Written values that are no longer what the firewall has stored."""
+    problems: list[dict[str, Any]] = []
+    for uuid, values in written.entries.items():
+        row = state.entries.get(uuid)
+        if row is None:
+            problems.append({"problem": f"CAKE entry {uuid} is not stored"})
+            continue
+        names = [n for n, v in values.items() if row.get(n, "") != v]
+        if names:
+            problems.append(
+                {
+                    "problem": f"CAKE entry {uuid} is stored with other values for "
+                    f"{', '.join(names)}",
+                    "fields": names,
+                }
+            )
+    names = [n for n, v in written.general.items() if state.general.get(n) != v]
+    if names:
+        problems.append(
+            {
+                "problem": f"the settings are stored with other values for "
+                f"{', '.join(names)}",
+                "fields": names,
+            }
+        )
+    return problems
+
+
+def _not_checked(
+    state: CakeState, status: dict[str, Any], written: Written
+) -> tuple[list[str], list[str]]:
+    """Written fields the kernel has nothing to compare with, and why."""
+    names: list[str] = []
+    reasons: list[str] = []
+    for uuid, values in written.entries.items():
+        row = state.entries.get(uuid, {})
+        fields = [name for name in KERNEL_FIELDS if name in values]
+        if fields and not parse_boolish(row.get("enabled")):
+            names += [name for name in fields if name not in names]
+            reasons.append(f"CAKE entry {uuid} is disabled")
+    fields = [name for name in ("release_us", "keep_tag") if name in written.general]
+    if fields and status["subtick"].get("loaded") is not True:
+        names += fields
+        reasons.append("dummynet-st is not loaded")
+    return names, reasons
+
+
 async def verify_runtime(
-    client: Any, *, released: set[str], check_subtick: bool
+    client: Any,
+    *,
+    released: set[str] | None,
+    check_subtick: bool,
+    written: Written | None = None,
 ) -> tuple[dict[str, Any], list[str]]:
-    """Compare the running shaper with the stored settings after an apply."""
+    """Compare the running shaper with the stored settings after an apply.
+
+    ``applied`` is true only when everything in *written* was read back and
+    matched. A field the kernel shows nothing for is named in ``not_checked``.
+
+    *released* are pipes that must be off CAKE unless an enabled entry names them.
+    None is for a write that is not about CAKE: then it is every pipe, and an entry
+    on a disabled pipe is not expected to run.
+    """
+    state = None
     try:
         state = await read_state(client)
-        status = await read_status(client)
-    except READ_ERRORS as exc:
+        return _compare_runtime(
+            state,
+            await read_status(client),
+            released=released,
+            check_subtick=check_subtick,
+            written=written or Written(),
+        )
+    except Exception as exc:  # noqa: BLE001
+        # The write is done, so a damaged answer must not hide it either. Only
+        # settings that are missing mean that there is no plugin.
         logger.warning("CAKE apply could not be verified: %s", exc)
         return {
             "applied": False,
             "verification": "unverified",
+            "availability": unavailable(exc)[0] if state is None else CAKE_UNREADABLE,
             "reason": f"the running state could not be read: {exc}",
         }, ["Check it with action='cake_status'; the change may be live."]
 
-    problems = runtime_problems(state, status, released)
+
+def _compare_runtime(
+    state: CakeState,
+    status: dict[str, Any],
+    *,
+    released: set[str] | None,
+    check_subtick: bool,
+    written: Written,
+) -> tuple[dict[str, Any], list[str]]:
+    """The comparison of :func:`verify_runtime`, on what was read."""
+    problems = _stored_problems(state, written)
+    off: set[str] = set()
+    if released is None:
+        released = set(state.pipes)
+        off = {uuid for uuid, pipe in state.pipes.items() if not pipe.enabled}
+        off -= {state.entries.get(u, {}).get("pipe", "") for u in written.entries}
+    problems += runtime_problems(state, status, released, off)
     if check_subtick:
         problems += subtick_problems(state, status)
+    not_checked, reasons = _not_checked(state, status, written)
     warnings = [str(w) for w in status.get("warnings") or []]
+    verification = "confirmed"
+    if problems:
+        verification = "mismatch"
+    elif not_checked:
+        verification = "partial"
     fields: dict[str, Any] = {
-        "applied": not problems,
-        "verification": "mismatch" if problems else "confirmed",
+        "applied": verification == "confirmed",
+        "verification": verification,
+        "not_checked": not_checked,
         "plugin_warnings": warnings,
     }
     if problems:
         fields["problems"] = problems
         fields["reason"] = "; ".join(p["problem"] for p in problems)
+    elif not_checked:
+        fields["reason"] = (
+            f"{', '.join(not_checked)} stored, but not in the running shaper to "
+            f"compare: {'; '.join(reasons)}"
+        )
     return fields, warnings

@@ -99,10 +99,8 @@ async def test_restore_recreates_an_object_deleted_after_the_snapshot(
     assert [(r["resource"], r["snapshot_uuid"]) for r in recreated] == [
         (resource, uuid)
     ]
-    new_uuid = recreated[0]["uuid"]
-    assert new_uuid
-    assert new_uuid != uuid
-    after = next(r for r in await search(mock_client) if r["uuid"] == new_uuid)
+    assert recreated[0]["uuid"] == uuid
+    after = next(r for r in await search(mock_client) if r["uuid"] == uuid)
     assert after["description"] == before["description"]
     assert after["description"]
     if resource == "pipe":
@@ -114,11 +112,11 @@ async def test_restore_recreates_an_object_deleted_after_the_snapshot(
 
 
 @pytest.mark.asyncio
-async def test_restore_remaps_references_to_recreated_objects(
+async def test_restore_keeps_references_between_recreated_objects(
     mock_client: MockOPNsenseClient,
 ) -> None:
-    """Rule -> queue -> pipe all deleted: each recreated reference must point
-    at the uuid OPNsense assigned, not the one the snapshot recorded."""
+    """Rule -> queue -> pipe all deleted: each comes back under its own uuid, so
+    the references hold and a second restore finds all three."""
     snapshot_id = await capture_pre_mutation_snapshot(mock_client)
     await _delete(mock_client, "rule", DOWNLOAD_RULE)
     await _delete(mock_client, "queue", DOWNLOAD_QUEUE)
@@ -131,6 +129,7 @@ async def test_restore_remaps_references_to_recreated_objects(
     assert resp["status"] == TOOL_STATUS_SUCCESS
     new = {r["snapshot_uuid"]: r["uuid"] for r in resp["structured"]["recreated"]}
     assert set(new) == {DOWNLOAD_PIPE, DOWNLOAD_QUEUE, DOWNLOAD_RULE}
+    assert all(old == uuid for old, uuid in new.items())
     rows = await _rows(mock_client)
     queue = next(q for q in rows["queue"] if q["uuid"] == new[DOWNLOAD_QUEUE])
     rule = next(r for r in rows["rule"] if r["uuid"] == new[DOWNLOAD_RULE])
@@ -140,6 +139,14 @@ async def test_restore_remaps_references_to_recreated_objects(
     actions = [r["action"] for r in resp["structured"]["results"]]
     assert actions.index("add_pipe") < actions.index("add_queue")
     assert actions.index("add_queue") < actions.index("add_rule")
+
+    again = await RestoreShaperSnapshotTool(mock_client).execute(
+        {"snapshot_id": snapshot_id, "apply": False}
+    )
+
+    assert again["structured"]["recreated"] == []
+    after = await _rows(mock_client)
+    assert {k: len(v) for k, v in after.items()} == {k: len(v) for k, v in rows.items()}
 
 
 @pytest.mark.asyncio
@@ -310,8 +317,7 @@ async def test_remove_orphans_token_is_single_use(
 async def test_remove_orphans_does_not_delete_what_the_restore_recreated(
     mock_client: MockOPNsenseClient,
 ) -> None:
-    """Recreated objects carry uuids absent from the snapshot; an orphan set
-    computed after the replay deleted them again."""
+    """An orphan set computed after the replay once deleted them again."""
     snapshot_id = await _delete(mock_client, "pipe", DOWNLOAD_PIPE)
     tool = RestoreShaperSnapshotTool(mock_client)
     plan = await tool.execute(

@@ -489,6 +489,39 @@ by the server's user only; the newest 100 are kept. `snapshot_persisted` is
 false when the file could not be written, and a hint says why. Such a snapshot
 works until the server restarts. Confirm tokens never survive a restart.
 
+With the os-cake plugin, every reload of the shaper loads or unloads the
+dummynet-st kernel module when the stored settings call for it. That module is a
+beta fork that can crash the firewall, and a change of module removes and
+rebuilds every pipe. So any write that ends in such a reload, `apply_shaper`
+included, first returns `confirmation_required` with `dummynet_module_change`
+(`load`, `reload`, `unload`, or `unknown` when it cannot be told) and
+`dummynet_module_effect`. Nothing is stored until the same call is repeated with
+`confirm`. With `apply=false` the write is stored without a token, and the later
+apply asks. `unknown` also covers an API user without the CAKE privilege on a
+firewall that has the plugin: every applied write then asks.
+
+`applied` on a pipe, queue or rule write means that OPNsense accepted the reload.
+Their values are not compared with the running shaper, and `not_checked` names
+them. After a delete, a pipe that stayed in the kernel makes `applied` false; so
+does `apply_shaper` when it finds one. `flushreload_shaper` is `applied` only when
+every enabled pipe is found in the running shaper.
+
+With the os-cake plugin, every applied write also compares CAKE with its stored
+settings, whatever the write was about. If a pipe with an enabled entry does not
+run CAKE, `applied` is false and `cake_verification` says why. A disabled pipe
+is not expected to run it. The module and the sub-tick details are only compared
+when the write concerns them; otherwise `not_checked` has `subtick`.
+
+A restore puts a deleted pipe, queue or rule back under its old uuid. It also gets
+its old number, unless another object got that number since; then it gets a free
+one. Restoring the same snapshot again changes nothing more.
+
+`not_in_snapshot` in the answer of a restore lists the pipes, queues and rules that
+exist beside the snapshot. If one of those rules matches the traffic of a restored
+rule first, `rules_ahead` names both and `applied` is false. That happens with a
+snapshot that version 1.4.0 already restored, because it recreated deleted objects
+under new uuids. Nothing is deleted without `remove_orphans=true` and a token.
+
 | Tool | Purpose |
 |------|---------|
 | `add_shaper_pipe` / `set_shaper_pipe` / `toggle_shaper_pipe` / `delete_shaper_pipe` | Pipe CRUD |
@@ -523,7 +556,7 @@ OPNsense judges addresses, service names and interface names when it saves.
 
 | Model field | Resource | Reason |
 |-------------|----------|--------|
-| number | pipe, queue | Assigned by OPNsense when the record is created |
+| number | pipe, queue | Assigned by OPNsense when the record is created; a restore puts it back |
 | origin | pipe, queue, rule | Set by OPNsense to mark which component owns the record |
 
 ### CAKE scheduler
@@ -546,23 +579,27 @@ that says which one is missing. The other shaper actions work without the plugin
 The plugin's reload answers ok even when CAKE cannot run and each pipe keeps its
 own scheduler. `applied` is therefore true only when the plugin's status shows
 the pipe of every enabled entry on CAKE with the stored settings, and a disabled
-or deleted entry's pipe off it. `verification` says whether the
-status confirmed the change, contradicted it, or could not be read.
+or deleted entry's pipe off it. The written values are also read back.
+`verification` is `confirmed`, `mismatch` (see `problems`), `unverified` when the
+status could not be read, or `partial`. In the last case `not_checked` names
+written fields the kernel has nothing to compare with, such as the values of a
+disabled entry, or `release_us` while dummynet-st is not loaded. They are stored,
+but `applied` is false.
 
 Every CAKE write except `cake_retry` returns a `snapshot_id`, and updates and
 deletes also return the old values as `previous`. In the answer of a restore,
 `cake` says what was done:
 
-- Changed entries are updated and deleted ones recreated under their old uuid,
-  on the new pipe if the pipe was recreated. Entries created since are listed in
+- Changed entries are updated and deleted ones recreated under their old uuid.
+  Entries created since are listed in
   `not_in_snapshot`, and deleted only with `remove_orphans=true`.
 - `subtick` and `subtick_scope` are never restored, because they decide which
   dummynet kernel module is loaded and a change of module flushes every pipe.
   Where they differ, `not_restored` shows both values and the status is
   `warning`. Change them with `update_cake_settings`.
 - With sub-tick on, putting back or removing an entry or pipe can also load or
-  unload that module. The restore then asks for a `confirm` token first and
-  names the change in `dummynet_module_change`.
+  unload that module. The restore then asks for a `confirm` token first, also
+  with `apply=false`.
 - If CAKE could not be read when the snapshot was taken, or cannot be read now,
   CAKE is left alone and `reason` says why.
 - `applied` follows the plugin's status, as for the CAKE writes;

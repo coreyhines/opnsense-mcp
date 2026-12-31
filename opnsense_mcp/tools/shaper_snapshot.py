@@ -7,10 +7,12 @@ import secrets
 import time
 from typing import TYPE_CHECKING, Any
 
+from opnsense_mcp.utils.api import APIError
 from opnsense_mcp.utils.shaper_cake import CakeError
 from opnsense_mcp.utils.shaper_cake_restore import CakePlan, plan_cake_restore
 from opnsense_mcp.utils.shaper_mutation import (
     apply_snapshot_restore,
+    beside_snapshot,
     capture_pre_mutation_snapshot,
     finish_mutation,
     plan_orphan_removal,
@@ -162,21 +164,22 @@ class RestoreShaperSnapshotTool:
         targets = _deletion_targets(plan)
         delete_count = len(targets)
         if cake.module:
-            targets |= {("dummynet_module", cake.module)}
+            targets |= {("dummynet_module", cake.module.kind)}
         if not targets:
             return orphans, cake
-        module = {"dummynet_module_change": cake.module} if cake.module else {}
+        module = cake.module.fields()
         if not confirm:
             token = _issue_orphan_token(snapshot_id, targets)
-            effects = []
+            effects = "."
             if delete_count:
-                effects.append(
-                    f"deletes {delete_count} object(s) listed in `deletion_plan`"
+                effects = (
+                    f" deletes {delete_count} object(s) listed in `deletion_plan`."
                 )
             if cake.module:
-                effects.append(
-                    f"makes the firewall {cake.module} dummynet-st, the sub-tick "
-                    "kernel module, which removes and rebuilds every pipe"
+                also = " Also, when" if delete_count else ": when"
+                effects = (
+                    f"{effects if delete_count else ''}{also} the shaper reloads, "
+                    f"{cake.module.effect}"
                 )
             return make_tool_response(
                 status=TOOL_STATUS_CONFIRMATION_REQUIRED,
@@ -190,8 +193,9 @@ class RestoreShaperSnapshotTool:
                     "applied": False,
                 },
                 summary=(
-                    f"**Confirmation required:** restoring `{snapshot_id}` "
-                    f"{' and '.join(effects)}. Call again with `confirm` = `{token}`."
+                    f"**Confirmation required:** restoring `{snapshot_id}`"
+                    f"{effects} Nothing was changed. Call again with `confirm` = "
+                    f"`{token}`."
                 ),
                 hints=cake.hints(),
             )
@@ -277,11 +281,28 @@ class RestoreShaperSnapshotTool:
                 if pre_restore_id
                 else ""
             )
+            if results:
+                hint = (
+                    f" {len(results)} step(s) are saved and not applied; the next "
+                    "reload of the shaper makes them live. Restoring the same "
+                    f"snapshot again finishes the rest.{hint}"
+                )
+            # A lost answer does not say whether the firewall saved that step.
+            pending = True if results else None
+            # cake_request() wraps the client's error.
+            causes = (exc, exc.__cause__)
+            if any(isinstance(cause, (APIError, TimeoutError)) for cause in causes):
+                hint = f" The step that failed may be saved all the same.{hint}"
+            elif not results:
+                pending = False
             return make_tool_response(
                 status=TOOL_STATUS_ERROR,
                 structured={
                     "error": str(exc),
                     "partial_results": results,
+                    "applied": False,
+                    "pending_changes": pending,
+                    **cake.module.fields(),
                     "pre_restore_snapshot_id": pre_restore_id,
                 },
                 summary=f"**Error:** Restore failed — {exc}.{hint}",
@@ -311,10 +332,12 @@ class RestoreShaperSnapshotTool:
             f"({resource_updates} resource update(s)"
         )
         if recreated:
-            summary += f", {len(recreated)} recreated with new UUID(s)"
+            summary += f", {len(recreated)} recreated"
         if orphan_count:
             summary += f", {orphan_count} orphan(s) removed"
         summary += ")."
+        beside, not_live = await beside_snapshot(self.client, snap)
+        structured |= beside
         hints = cake.hints()
         summary += "".join(f" {hint}" for hint in hints)
         # A delete leaves its dummynet pipe running after reconfigure, so a
@@ -330,4 +353,6 @@ class RestoreShaperSnapshotTool:
             status=TOOL_STATUS_WARNING if cake.incomplete else TOOL_STATUS_SUCCESS,
             verify_kernel=any(action != "del_cake_entry" for action in deletes),
             verify_cake=cake if cake.needs_check else None,
+            module_change=cake.module,
+            not_live=not_live,
         )

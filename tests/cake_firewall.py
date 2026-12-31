@@ -101,6 +101,26 @@ ENTRY_DEFAULTS = {
 }
 
 
+# cake_presets[] of ipfw-cake.patch: overhead, mpu, framing. The patch leaves the
+# mpu of most presets alone, which is 0 when nothing else sets it.
+LINK_PRESETS = {
+    "": ("0", "0", "noatm"),
+    "conservative": ("48", "0", "atm"),
+    "ethernet": ("38", "84", "noatm"),
+    "docsis": ("18", "64", "noatm"),
+    "pppoe-ptm": ("30", "0", "ptm"),
+    "bridged-ptm": ("22", "0", "ptm"),
+    "ipoa-vcmux": ("8", "0", "atm"),
+    "ipoa-llcsnap": ("16", "0", "atm"),
+    "bridged-vcmux": ("24", "0", "atm"),
+    "bridged-llcsnap": ("32", "0", "atm"),
+    "pppoa-vcmux": ("10", "0", "atm"),
+    "pppoa-llc": ("14", "0", "atm"),
+    "pppoe-vcmux": ("32", "0", "atm"),
+    "pppoe-llcsnap": ("40", "0", "atm"),
+}
+
+
 def option_node(options: dict[str, str], selected: str) -> dict[str, Any]:
     """An OptionField or ModelRelationField as getNodes() renders it."""
     return {
@@ -172,6 +192,8 @@ class CakeFirewall:
         self.module_reason = ""
         self.fork_reason = ""
         self.fork_held = False
+        # False once an upgrade replaced the module file behind a loaded one.
+        self.fork_current = True
         self.keep_tag_blockers: list[str] = []
         self.reconfigure_answer: dict[str, Any] = {"status": "ok"}
         self.kernel_stuck = False
@@ -179,7 +201,9 @@ class CakeFirewall:
         self.http_errors: dict[str, int] = {}
         # The running state.
         self.sched: dict[str, str] = {}
+        self.rules_file: set[str] = set()
         self.fork_loaded = False
+        self.module_swaps = 0
         self.release_us: int | None = None
         self.tag_on = False
         self.calls: list[tuple[str, str, Any]] = []
@@ -198,13 +222,14 @@ class CakeFirewall:
     # --- the kernel ---------------------------------------------------------
 
     def _wanted(self) -> dict[str, str]:
-        """dnctl.py's cake_pipes(): number to the line dnctl prints for it."""
+        """dnctl.py's cake_pipes(): number to the line dnctl prints for it.
+
+        It does not look at whether the pipe is enabled.
+        """
         lines = {}
         for row in self.entries.values():
             pipe = self.pipes.get(row["pipe"])
             if row["enabled"] != "1" or pipe is None or pipe["mask"] != "none":
-                continue
-            if pipe["enabled"] != "1":
                 continue
             lines[pipe["number"]] = self._line(row)
         return lines
@@ -212,8 +237,7 @@ class CakeFirewall:
     @staticmethod
     def _line(row: dict[str, str]) -> str:
         """ipfw-cake.patch, get_extra_parms()."""
-        presets = {"": ("0", "0", "noatm"), "docsis": ("18", "64", "noatm")}
-        preset = presets.get(row["link"], ("38", "84", "noatm"))
+        preset = LINK_PRESETS[row["link"]]
         words = [
             "CAKE",
             row["diffserv"],
@@ -233,17 +257,28 @@ class CakeFirewall:
             words.append(f"overhead {overhead} mpu {mpu} {framing}")
         return " ".join(words)
 
-    def _reload(self) -> None:
-        """dnctl.py: fall back to the pipes' own schedulers without failing."""
-        if self.kernel_stuck:
+    def _reload(self, *, generate: bool = True) -> None:
+        """dnctl.py: fall back to the pipes' own schedulers without failing.
+
+        *generate* renders dnctl.conf first, with the enabled pipes only. Without
+        one, OPNsense turns dnctl off and the wrapper does not run.
+        """
+        if generate:
+            self.rules_file = {
+                pipe["number"] for pipe in self.pipes.values() if pipe["enabled"] == "1"
+            }
+        if self.kernel_stuck or not self.rules_file:
             return
         wanted = self._wanted()
         needed = bool(wanted) or (
-            self.general["subtick_scope"] == "all" and bool(self.pipes)
+            self.general["subtick_scope"] == "all" and bool(self.rules_file)
         )
-        self.fork_loaded = (
-            needed and self.general["subtick"] == "1" and not self.fork_reason
-        )
+        fork = needed and self.general["subtick"] == "1" and not self.fork_reason
+        # load_dummynet(): any change of module flushes every pipe.
+        if fork != self.fork_loaded or (fork and not self.fork_current):
+            self.module_swaps += 1
+            self.fork_current = True
+        self.fork_loaded = fork
         self.release_us = (
             min(int(self.general["release_us"]), 1000) if self.fork_loaded else None
         )
@@ -253,7 +288,12 @@ class CakeFirewall:
             and not self.keep_tag_blockers
         )
         usable = self.fork_loaded or not self.module_reason
-        self.sched = wanted if usable else {}
+        # load_cake() rewrites the lines of the rules file, so only pipes in it.
+        self.sched = (
+            {n: line for n, line in wanted.items() if n in self.rules_file}
+            if usable
+            else {}
+        )
 
     def _status(self) -> dict[str, Any]:
         """status.py's document."""
@@ -264,7 +304,7 @@ class CakeFirewall:
             "builtin": False,
             "held": self.fork_held,
             "usable": self.fork_reason == "",
-            "current": True if self.fork_loaded else None,
+            "current": self.fork_current if self.fork_loaded else None,
             "enabled": self.general["subtick"] == "1",
             "release_us": int(self.general["release_us"]),
             "scope": self.general["subtick_scope"],
