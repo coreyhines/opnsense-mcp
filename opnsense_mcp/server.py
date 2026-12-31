@@ -184,7 +184,12 @@ SECRET_VAR = "MCP_SECRET_KEY"  # nosec B105 — env var name, not a value
 # Values that shipped in examples or as a hardcoded default. A server started
 # with one of these is as open as one started with none.
 PLACEHOLDER_SECRETS = frozenset(
-    {"change-me-long-random", "replace_me", "development-secret-key"}
+    {
+        "<long-random-secret>",
+        "change-me-long-random",
+        "replace_me",
+        "development-secret-key",
+    }
 )
 
 

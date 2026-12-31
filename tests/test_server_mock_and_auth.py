@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from pathlib import Path
 from typing import Any
 
@@ -144,6 +145,27 @@ def test_http_refuses_unusable_secret(
     monkeypatch.setenv("MCP_SECRET_KEY", value)
     with pytest.raises(SystemExit):
         entry.build_http_server()
+
+
+def test_http_refuses_every_secret_in_the_example_files(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A template value copied as is, commented out or not, must not start."""
+    root = Path(server.__file__).parent.parent
+    examples = [root / "examples/.env.example", root / "deploy/environment.example"]
+    values = [
+        value.strip().strip("\"'")
+        for path in examples
+        for value in re.findall(
+            r"^[#\s]*(?:export\s+)?MCP_SECRET_KEY=(.*)$", path.read_text(), re.M
+        )
+    ]
+    # One per file; fewer means the pattern no longer finds them.
+    assert len(values) >= len(examples)
+    for value in values:
+        monkeypatch.setenv("MCP_SECRET_KEY", value)
+        with pytest.raises(SystemExit):
+            entry.build_http_server()
 
 
 def test_http_refuses_unset_secret(monkeypatch: pytest.MonkeyPatch) -> None:
