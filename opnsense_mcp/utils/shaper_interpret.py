@@ -90,16 +90,8 @@ def _pipe_number(pipe_item: dict[str, Any]) -> str:
 # ---------------------------------------------------------------------------
 
 
-def _extract_pipes(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [i for i in items if i.get("type") == "pipe"]
-
-
-def _extract_queues(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [i for i in items if i.get("type") == "queue"]
-
-
-def _extract_rules(items: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    return [i for i in items if i.get("type") == "rule"]
+def _of_type(items: list[Any], kind: str) -> list[dict[str, Any]]:
+    return [i for i in items if isinstance(i, dict) and i.get("type") == kind]
 
 
 def _metric_to_mbit(value: float, metric: str) -> float:
@@ -140,73 +132,100 @@ def _config_bandwidth_mbit(pipe: dict[str, Any]) -> float | None:
     return _metric_to_mbit(float(bandwidth), metric)
 
 
-def _flowset_drop_total(pipe_item: dict[str, Any]) -> int:
-    """Sum drop counters reported under a pipe's ``flowset`` (dict or list)."""
-    flowset = pipe_item.get("flowset")
-    entries: list[dict[str, Any]] = []
-    if isinstance(flowset, dict):
-        entries = [flowset]
-    elif isinstance(flowset, list):
-        entries = [entry for entry in flowset if isinstance(entry, dict)]
+# Schedulers that keep a dummynet queue per flow of a flowset (DN_MULTIQUEUE in
+# the kernel). Only on these do a queue's flow list and queue_params describe its
+# traffic; the others hold the packets themselves. OPNsense writes "wf2q+" when
+# no scheduler is chosen.
+_MULTIQUEUE_SCHEDULERS = frozenset({"wf2q+", "rr", "qfq"})
+_CAKE = "cake"
 
-    total = 0
-    for entry in entries:
-        for key in ("drops", "drop_pkts", "drop", "drop_bytes"):
-            value = entry.get(key)
-            if isinstance(value, (int, float)) and value > 0:
-                total += int(value)
-    return total
+_DROPS_NOT_CHECKED = (
+    "Drops: OPNsense leaves out dnctl's drop column. drop_pkt and drop_bytes of "
+    "a flow are the packets and bytes waiting at that moment."
+)
 
 
-def _scheduler_queue_params(scheduler: dict[str, Any]) -> str:
-    """Return lowercase queue_params string from a runtime scheduler dict."""
-    return str(scheduler.get("queue_params") or "").lower()
-
-
-def _runtime_ecn_enabled(scheduler: dict[str, Any]) -> bool | None:
-    """Return runtime ECN flag when explicitly present on statistics scheduler."""
-    for key in ("codel_ecn_enable", "ecn", "ecn_enable", "codel_ecn"):
-        if key not in scheduler:
-            continue
-        value = scheduler[key]
-        if isinstance(value, bool):
-            return value
-        lowered = str(value).lower()
-        if lowered in {"1", "true", "yes", "on"}:
-            return True
-        if lowered in {"0", "false", "no", "off"}:
-            return False
+def _ecn_from_params(params: Any) -> bool | None:
+    """ECN as dnctl prints it in a flowset's ``queue_params``; None if unreadable."""
+    words = str(params or "").split()
+    if "ECN" in words:
+        return True
+    if "NoECN" in words or words == ["droptail"]:
+        return False
     return None
 
 
-def _build_rule_stats(rules: list[dict[str, Any]]) -> dict[str, Any]:
-    result: dict[str, Any] = {}
-    for r in rules:
-        uuid = r.get("rule_uuid", "")
-        if uuid:
-            result[uuid] = {
-                "pkts": r.get("pkts", 0),
-                "bytes": r.get("bytes", 0),
-                "description": r.get("description", ""),
-                "accessed": r.get("accessed", ""),
-            }
-    return result
+def _read_rules(
+    items: list[Any],
+) -> tuple[dict[str, dict[str, Any]] | None, list[str]]:
+    """Rule counters by uuid, and what about the answer could not be read.
+
+    ``statisticsAction`` lists the ipfw rules inside the queue they feed, or in
+    a pipe's template queue when they feed the pipe itself. A rule with a second
+    interface and no direction is two ipfw rules with one uuid, so counters are
+    added up. The result is None when no queue carried a rule list at all.
+    """
+    problems: list[str] = []
+    stats: dict[str, dict[str, Any]] = {}
+    listed = False
+    without_uuid = 0
+    for item in _of_type(items, "queue"):
+        rules = item.get("rules")
+        if not isinstance(rules, list):
+            problems.append(f"queue item {item.get('id')} has no rule list")
+            continue
+        listed = True
+        for rule in rules:
+            if not isinstance(rule, dict) or not all(
+                isinstance(rule.get(key), int) for key in ("pkts", "bytes")
+            ):
+                problems.append(f"a rule of queue item {item.get('id')} has no counts")
+                continue
+            uuid = rule.get("rule_uuid")
+            if not uuid:
+                without_uuid += 1
+                continue
+            entry = stats.setdefault(
+                uuid,
+                {
+                    "pkts": 0,
+                    "bytes": 0,
+                    "description": rule.get("description") or "",
+                    "accessed": "",
+                },
+            )
+            entry["pkts"] += rule["pkts"]
+            entry["bytes"] += rule["bytes"]
+            entry["accessed"] = max(entry["accessed"], rule.get("accessed") or "")
+    if without_uuid:
+        problems.append(f"{without_uuid} ipfw rule(s) name no OPNsense rule")
+    if items and not listed and not problems:
+        problems.append("no queue items, which is where OPNsense lists the rules")
+    return (stats if listed or not items else None), problems
 
 
 def _compute_baseline_delta(
     rule_stats: dict[str, Any],
     baseline: dict[str, Any],
 ) -> dict[str, Any]:
-    prior_rules = _extract_rules(baseline.get("items", []))
-    prior_by_uuid = {r["rule_uuid"]: r for r in prior_rules if "rule_uuid" in r}
+    """Counter growth per rule since *baseline*.
+
+    Every apply reloads ipfw and starts the counters at zero. A counter below
+    its baseline shows that, and then no difference is given.
+    """
+    prior_stats = _read_rules(baseline.get("items") or [])[0] or {}
     delta: dict[str, Any] = {}
     for uuid, current in rule_stats.items():
-        if uuid in prior_by_uuid:
-            prior = prior_by_uuid[uuid]
-            delta[uuid] = {
-                "pkts_delta": current["pkts"] - prior.get("pkts", 0),
-                "bytes_delta": current["bytes"] - prior.get("bytes", 0),
-            }
+        prior = prior_stats.get(uuid)
+        if prior is None:
+            continue
+        reset = any(current[key] < prior[key] for key in ("pkts", "bytes"))
+        delta[uuid] = {
+            "pkts_delta": None if reset else current["pkts"] - prior["pkts"],
+            "bytes_delta": None if reset else current["bytes"] - prior["bytes"],
+        }
+        if reset:
+            delta[uuid]["counters_reset"] = True
     return delta
 
 
@@ -219,136 +238,194 @@ def interpret_statistics(
     statistics: dict[str, Any],
     *,
     pipes: list[dict[str, Any]] | None = None,
+    queues: list[dict[str, Any]] | None = None,
+    cake_pipes: Collection[str] | None = (),
     baseline_id: str | None = None,
 ) -> InterpretationResult:
     """Parse *statistics* from OPNsense service/statistics and return structured hints.
 
+    The shape follows ``statisticsAction`` and ``dummynet_stats.py`` of OPNsense
+    26.7.11. An answer that differs gives a ``STATISTICS_SHAPE`` hint and a
+    warning, and a check without its data is named in ``not_checked``.
+
     Args:
         statistics: Raw API response ``{"status": "ok", "items": [...]}``.
-        pipes: Optional list of flat pipe dicts (each with ``uuid`` and
-               ``scheduler`` keys) for the ECN and bandwidth checks.
+        pipes: Flat config pipes, for the scheduler, ECN and bandwidth checks.
+        queues: Flat config queues, for the ECN check.
+        cake_pipes: Numbers of the pipes that run CAKE; None when unknown.
         baseline_id: If provided, look up a prior baseline snapshot and compute
                      per-rule pkts/bytes deltas.
 
     Returns:
         :class:`~opnsense_mcp.utils.shaper_types.InterpretationResult` with
-        verdict, hints, rule_stats, and optional baseline_delta.
+        verdict, hints, rule_stats, not_checked and optional baseline_delta.
     """
-    items: list[dict[str, Any]] = statistics.get("items", [])
-    runtime_pipes = _extract_pipes(items)
-    rules = _extract_rules(items)
-    rule_stats = _build_rule_stats(rules)
+    items: list[Any] = statistics.get("items") or []
+    runtime_pipes = _of_type(items, "pipe")
+    runtime_queues = _of_type(items, "queue")
+    rule_stats, problems = _read_rules(items)
 
     hints: list[str] = []
-    has_warning = False
-    config_by_uuid: dict[str, dict[str, Any]] = {}
-    if pipes is not None:
-        config_by_uuid = {p["uuid"]: p for p in pipes if "uuid" in p}
+    warnings: list[str] = []
+    not_checked: list[str] = [_DROPS_NOT_CHECKED] if items else []
+    config_by_uuid = {p["uuid"]: p for p in pipes or [] if p.get("uuid")}
+    queue_config = {q["uuid"]: q for q in queues or [] if q.get("uuid")}
+    pipe_by_number = {_pipe_number(rp): rp for rp in runtime_pipes}
 
-    total_rule_pkts = sum(int(r.get("pkts") or 0) for r in rules)
+    def scheduler_of(number: str) -> str | None:
+        """What handles the pipe's queues; None when that cannot be told."""
+        if cake_pipes is None:
+            return None
+        if number in cake_pipes:
+            return _CAKE
+        config = config_by_uuid.get(pipe_by_number.get(number, {}).get("uuid", ""))
+        if config is None:
+            return None
+        return str(config.get("scheduler") or "wf2q+").lower()
 
-    # --- Flowset drop counters ---
-    for rp in runtime_pipes:
-        drops = _flowset_drop_total(rp)
-        if drops <= 0:
-            continue
-        desc = rp.get("description", rp.get("uuid", "unknown"))
-        hints.append(
-            f"[PIPE_FLOWSET_DROPS] {desc}: {drops} drop(s) in flowset — "
-            "investigate congestion or tune bandwidth."
+    if not items:
+        text = "[NO_PIPES_RUNNING] The running shaper holds no pipe, so no counters."
+        enabled = any(p.get("enabled") for p in pipes or [])
+        (warnings if enabled else hints).append(text)
+
+    elif rule_stats == {} and not problems:
+        warnings.append(
+            "[NO_RULES_RUNNING] No ipfw rule feeds a pipe or queue, so nothing is "
+            "shaped."
         )
-        has_warning = True
 
-    # --- Droptail scheduler under load ---
-    if total_rule_pkts >= _HIGH_LOAD_PKTS:
-        for rp in runtime_pipes:
-            scheduler = rp.get("scheduler") or {}
-            if "droptail" not in _scheduler_queue_params(scheduler):
-                continue
-            desc = rp.get("description", rp.get("uuid", "unknown"))
-            hints.append(
-                f"[PIPE_DROPTAIL_LOAD] {desc}: droptail queue with "
-                f"{total_rule_pkts:,} rule pkts — run a bufferbloat test or "
-                "reduce the bandwidth target."
+    # --- Droptail under load, and active flows, per queue ---
+    for queue in runtime_queues:
+        template = bool(queue.get("template"))
+        number = str(queue.get("pipe") if template else queue.get("sched_nr") or "")
+        if template:
+            # Rules that feed a pipe directly use its template flowset and the
+            # FIFO behind it, whatever scheduler the pipe has.
+            owner = pipe_by_number.get(number, {})
+            desc = f"{owner.get('description') or number} (rules straight to the pipe)"
+            scheduler: str | None = "fifo"
+            readable = True
+        else:
+            desc = queue.get("description") or queue.get("uuid") or queue.get("id")
+            scheduler = scheduler_of(number)
+            readable = scheduler in _MULTIQUEUE_SCHEDULERS
+
+        rules = queue.get("rules")
+        pkts = sum(
+            r["pkts"]
+            for r in (rules if isinstance(rules, list) else [])
+            if isinstance(r, dict) and isinstance(r.get("pkts"), int)
+        )
+        params = str(queue.get("queue_params") or "")
+        if pkts >= _HIGH_LOAD_PKTS:
+            # A "fifo" pipe queues in an internal flowset that is not shown.
+            if (readable and not params) or (
+                not readable and scheduler in {None, "fifo"}
+            ):
+                not_checked.append(f"Droptail under load: {desc}.")
+            elif readable and params == "droptail":
+                warnings.append(
+                    f"[PIPE_DROPTAIL_LOAD] {desc}: droptail queue with "
+                    f"{pkts:,} rule pkts — run a bufferbloat test or "
+                    "reduce the bandwidth target."
+                )
+
+        flows = queue.get("flows")
+        if not isinstance(flows, list):
+            problems.append(f"queue item {queue.get('id')} has no flow list")
+        elif len(flows) >= _QUEUE_FLOWS_WARN:
+            warnings.append(
+                f"[QUEUE_FLOWS_ACTIVE] {desc}: {len(flows)} active flow(s) — "
+                "queue may be near capacity."
             )
-            has_warning = True
-
-    # --- Active queue flows (utilization signal) ---
-    for queue in _extract_queues(items):
-        flows = queue.get("flows", 0)
-        if not isinstance(flows, (int, float)) or flows < _QUEUE_FLOWS_WARN:
-            continue
-        desc = queue.get("description", queue.get("uuid", "unknown"))
-        hints.append(
-            f"[QUEUE_FLOWS_ACTIVE] {desc}: {int(flows)} active flow(s) — "
-            "queue may be near capacity."
-        )
-        has_warning = True
+        elif not flows and pkts and (template or not readable):
+            # The kernel lists no flows of a queue under these schedulers, and
+            # OPNsense's parser reads the flows of the first pipe only.
+            not_checked.append(f"Active flows: OPNsense lists none for {desc}.")
 
     # --- ECN runtime vs config ---
-    if pipes is not None:
-        for rp in runtime_pipes:
-            uuid = rp.get("uuid", "")
-            config_pipe = config_by_uuid.get(uuid)
-            if config_pipe is None or not config_pipe.get("codel_ecn_enable"):
-                continue
-            if str(config_pipe.get("scheduler") or "").lower() != "fq_codel":
-                continue
-            desc = config_pipe.get("description", uuid)
-            runtime_ecn = _runtime_ecn_enabled(rp.get("scheduler") or {})
-            if runtime_ecn is False:
-                hints.append(
-                    f"[ECN_RUNTIME_OFF] {desc}: ECN enabled in config but runtime "
-                    "statistics report ECN disabled."
-                )
-                has_warning = True
+    def check_ecn(desc: str, params: Any) -> None:
+        ecn = _ecn_from_params(params)
+        if ecn is None:
+            not_checked.append(f"ECN: {desc} shows no readable queue parameters.")
+        elif not ecn:
+            warnings.append(
+                f"[ECN_RUNTIME_OFF] {desc}: ECN enabled in config but runtime "
+                f"statistics show `{params}`."
+            )
+
+    for rp in runtime_pipes:
+        config = config_by_uuid.get(rp.get("uuid", ""))
+        if config is None or not config.get("codel_ecn_enable"):
+            continue
+        scheduler = scheduler_of(_pipe_number(rp))
+        desc = config.get("description") or rp["uuid"]
+        if scheduler == _CAKE:
+            continue
+        if scheduler in {None, "fq_codel"}:
+            not_checked.append(f"ECN: OPNsense does not report it for {desc}.")
+        elif config.get("codel_enable"):
+            flowset = rp.get("flowset")
+            check_ecn(
+                desc, flowset.get("queue_params") if isinstance(flowset, dict) else ""
+            )
+    for queue in runtime_queues:
+        config = queue_config.get(queue.get("uuid", ""))
+        if config and config.get("codel_enable") and config.get("codel_ecn_enable"):
+            check_ecn(
+                config.get("description") or queue["uuid"], queue.get("queue_params")
+            )
 
     # --- Config bandwidth vs statistics display ---
-    if pipes is not None:
-        for rp in runtime_pipes:
-            uuid = rp.get("uuid", "")
-            config_pipe = config_by_uuid.get(uuid)
-            if config_pipe is None:
-                continue
-            config_mbit = _config_bandwidth_mbit(config_pipe)
-            stats_mbit = _parse_bandwidth_mbit(rp.get("bw"))
-            if config_mbit is None or stats_mbit is None or config_mbit <= 0:
-                continue
-            if abs(config_mbit - stats_mbit) / config_mbit <= _BW_MISMATCH_RATIO:
-                continue
-            desc = config_pipe.get("description", uuid)
-            hints.append(
-                f"[PIPE_BW_MISMATCH] {desc}: config bandwidth "
-                f"{config_mbit:g} Mbit/s vs statistics {stats_mbit:g} Mbit/s — "
-                "verify apply/reconfigure or pipe rewrite."
-            )
-            has_warning = True
+    for rp in runtime_pipes:
+        config = config_by_uuid.get(rp.get("uuid", ""))
+        if config is None:
+            continue
+        config_mbit = _config_bandwidth_mbit(config)
+        stats_mbit = _parse_bandwidth_mbit(rp.get("bw"))
+        if config_mbit is None or stats_mbit is None or config_mbit <= 0:
+            continue
+        if abs(config_mbit - stats_mbit) / config_mbit <= _BW_MISMATCH_RATIO:
+            continue
+        warnings.append(
+            f"[PIPE_BW_MISMATCH] {config.get('description') or rp['uuid']}: config "
+            f"bandwidth {config_mbit:g} Mbit/s vs statistics {stats_mbit:g} Mbit/s — "
+            "verify apply/reconfigure or pipe rewrite."
+        )
 
     # --- Zero-pkts rules check ---
-    for r in rules:
-        if r.get("pkts", 0) == 0:
-            desc = r.get("description", r.get("rule_uuid", "unknown"))
-            hints.append(
-                f"[RULE_PKTS_ZERO] '{desc}': zero pkts — "
-                "rule may not match traffic (check proto/direction/interface)."
+    for uuid, stats in (rule_stats or {}).items():
+        if stats["pkts"] == 0:
+            warnings.append(
+                f"[RULE_PKTS_ZERO] '{stats['description'] or uuid}': zero pkts "
+                "since the last apply — rule may not match traffic (check "
+                "proto/direction/interface), or an earlier rule takes it."
             )
-            has_warning = True
 
-    # --- Verdict ---
-    verdict = TOOL_STATUS_WARNING if has_warning else TOOL_STATUS_SUCCESS
+    if problems:
+        warnings.append(
+            "[STATISTICS_SHAPE] Part of the answer could not be read, so counters "
+            f"and findings are incomplete: {'; '.join(problems)}."
+        )
 
     # --- Baseline delta ---
     baseline_delta: dict[str, Any] | None = None
     if baseline_id is not None:
         prior = get_baseline(baseline_id)
-        if prior is not None:
+        if prior is None:
+            hints.append(
+                f"[BASELINE_NOT_FOUND] No baseline {baseline_id}: baselines are "
+                "lost when this server restarts."
+            )
+        elif rule_stats is not None:
             baseline_delta = _compute_baseline_delta(rule_stats, prior)
 
     return InterpretationResult(
-        verdict=verdict,
-        hints=hints,
+        verdict=TOOL_STATUS_WARNING if warnings else TOOL_STATUS_SUCCESS,
+        hints=warnings + hints,
         rule_stats=rule_stats,
         baseline_delta=baseline_delta,
+        not_checked=not_checked,
     )
 
 
@@ -357,35 +434,28 @@ def interpret_statistics(
 # ---------------------------------------------------------------------------
 
 
-def format_statistics_summary(
-    statistics: dict[str, Any],
-    interpretation: InterpretationResult,
-) -> str:
-    """Return a human-readable Markdown summary of *statistics* + *interpretation*.
+def format_statistics_summary(interpretation: InterpretationResult) -> str:
+    """Return a human-readable Markdown summary of *interpretation*.
 
     Intended for the ``summary`` field of a :class:`ShaperToolResponse`.
     """
-    lines: list[str] = []
     verdict = interpretation.verdict.upper()
-    lines.append(f"**Shaper Statistics** — verdict: {verdict}")
+    lines = [f"**Shaper Statistics** — verdict: {verdict}"]
 
-    # Rule traffic table
-    rules = _extract_rules(statistics.get("items", []))
-    if rules:
-        lines.append("")
-        lines.append("| Rule | Pkts | Bytes |")
-        lines.append("|------|------|-------|")
-        for r in rules:
-            desc = r.get("description", r.get("rule_uuid", "?"))
-            pkts = r.get("pkts", 0)
-            byt = r.get("bytes", 0)
-            lines.append(f"| {desc} | {pkts:,} | {byt:,} |")
+    if interpretation.rule_stats is None:
+        lines += ["", "Rule counters could not be read."]
+    elif interpretation.rule_stats:
+        lines += ["", "| Rule | Pkts | Bytes |", "|------|------|-------|"]
+        lines += [
+            f"| {r['description'] or uuid} | {r['pkts']:,} | {r['bytes']:,} |"
+            for uuid, r in interpretation.rule_stats.items()
+        ]
 
-    # Hints / findings
-    if interpretation.hints:
-        lines.append("")
-        lines.append("**Findings:**")
-        for hint in interpretation.hints:
-            lines.append(f"- {hint}")
+    for title, entries in (
+        ("Findings", interpretation.hints),
+        ("Not checked", interpretation.not_checked),
+    ):
+        if entries:
+            lines += ["", f"**{title}:**", *(f"- {entry}" for entry in entries)]
 
     return "\n".join(lines)

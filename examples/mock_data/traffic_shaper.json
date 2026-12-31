@@ -168,50 +168,148 @@
     "status": "ok",
     "items": [
       {
-        "type": "pipe",
-        "uuid": "e93038e5-5422-4557-b0f2-082c4cb0ddf4",
-        "description": "Download pipe",
         "pipe": "10000",
-        "id": 10000,
         "bw": "850.000 Mbit/s",
-        "scheduler": {"sched_type": "FIFO"},
-        "flowset": {"sched_nr": "10000"},
+        "delay": "0",
+        "burst": "0",
+        "flows": [],
+        "flowset": {
+          "flow_set_nr": "141072",
+          "queue_size": "50 sl.",
+          "flows": "0",
+          "buckets": "1",
+          "sched_nr": "75536",
+          "weight": "0",
+          "lmax": "0",
+          "pri": "0",
+          "queue_params": "droptail"
+        },
+        "scheduler": {
+          "sched_nr": "75536",
+          "sched_type": "FIFO",
+          "sched_flags": "0x0",
+          "sched_buckets": "0",
+          "sched_active": "0"
+        },
+        "description": "Download pipe",
+        "uuid": "e93038e5-5422-4557-b0f2-082c4cb0ddf4",
+        "type": "pipe",
+        "id": 10000,
         "rules": []
       },
       {
+        "flow_set_nr": "141072",
+        "queue_size": "50 sl.",
+        "flows": [],
+        "buckets": "1",
+        "sched_nr": "75536",
+        "weight": "0",
+        "lmax": "0",
+        "pri": "0",
+        "queue_params": "droptail",
         "type": "queue",
-        "uuid": "84c6c7d8-09a6-40d6-b2b7-2c1485c9d6e3",
+        "template": true,
+        "pipe": 10000,
+        "id": "10000.141072",
+        "rules": []
+      },
+      {
+        "flow_set_nr": "10000",
+        "queue_size": "50 sl.",
+        "flows": [],
+        "buckets": "1",
+        "sched_nr": "10000",
+        "weight": "100",
+        "lmax": "0",
+        "pri": "0",
+        "queue_params": "droptail",
         "description": "Download queue",
+        "uuid": "84c6c7d8-09a6-40d6-b2b7-2c1485c9d6e3",
+        "type": "queue",
+        "id": "10000.10000",
         "rules": [
           {
-            "rule_uuid": "690c995b-bebd-4a8d-a4c9-df6fd0dc61ea",
-            "description": "Download Rule",
+            "rule": "60001",
             "pkts": 1000,
-            "bytes": 500000
+            "bytes": 500000,
+            "accessed": "2026-07-01T10:00:00",
+            "accessed_epoch": 1782900000,
+            "attached_to": "10000",
+            "rule_uuid": "690c995b-bebd-4a8d-a4c9-df6fd0dc61ea",
+            "description": "Download Rule"
           }
         ]
       },
       {
-        "type": "pipe",
-        "uuid": "f9b19d27-eb3a-4d24-bec9-ac781aeb53f8",
-        "description": "Upload pipe",
         "pipe": "10001",
-        "id": 10001,
         "bw": "34.000 Mbit/s",
-        "scheduler": {"sched_type": "FIFO"},
-        "flowset": {"sched_nr": "10001"},
+        "delay": "0",
+        "burst": "0",
+        "flows": [],
+        "flowset": {
+          "flow_set_nr": "141073",
+          "queue_size": "50 sl.",
+          "flows": "0",
+          "buckets": "1",
+          "sched_nr": "75537",
+          "weight": "0",
+          "lmax": "0",
+          "pri": "0",
+          "queue_params": "droptail"
+        },
+        "scheduler": {
+          "sched_nr": "75537",
+          "sched_type": "FIFO",
+          "sched_flags": "0x0",
+          "sched_buckets": "0",
+          "sched_active": "0"
+        },
+        "description": "Upload pipe",
+        "uuid": "f9b19d27-eb3a-4d24-bec9-ac781aeb53f8",
+        "type": "pipe",
+        "id": 10001,
         "rules": []
       },
       {
+        "flow_set_nr": "141073",
+        "queue_size": "50 sl.",
+        "flows": [],
+        "buckets": "1",
+        "sched_nr": "75537",
+        "weight": "0",
+        "lmax": "0",
+        "pri": "0",
+        "queue_params": "droptail",
         "type": "queue",
-        "uuid": "14cc84dd-c1c0-4fe9-9247-6250ed476cf9",
+        "template": true,
+        "pipe": 10001,
+        "id": "10001.141073",
+        "rules": []
+      },
+      {
+        "flow_set_nr": "10001",
+        "queue_size": "50 sl.",
+        "flows": [],
+        "buckets": "1",
+        "sched_nr": "10001",
+        "weight": "100",
+        "lmax": "0",
+        "pri": "0",
+        "queue_params": "droptail",
         "description": "Upload queue",
+        "uuid": "14cc84dd-c1c0-4fe9-9247-6250ed476cf9",
+        "type": "queue",
+        "id": "10001.10001",
         "rules": [
           {
-            "rule_uuid": "5122c31a-6d77-4b30-a0c9-626a5b3181e0",
-            "description": "Upload Rule",
+            "rule": "60002",
             "pkts": 800,
-            "bytes": 400000
+            "bytes": 400000,
+            "accessed": "2026-07-01T10:00:00",
+            "accessed_epoch": 1782900000,
+            "attached_to": "10001",
+            "rule_uuid": "5122c31a-6d77-4b30-a0c9-626a5b3181e0",
+            "description": "Upload Rule"
           }
         ]
       }

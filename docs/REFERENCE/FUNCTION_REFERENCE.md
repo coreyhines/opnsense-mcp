@@ -464,7 +464,7 @@ outside this repository because they describe a specific deployment.
 | `list_shaper_queues` / `get_shaper_queue` | Queue inventory and detail (`row_count`, `fetch_all`) |
 | `list_shaper_rules` / `get_shaper_rule` | Rule inventory and detail (`row_count`, `fetch_all`) |
 | `get_shaper_settings` | Global shaper settings summary |
-| `shaper_statistics` | Runtime stats with baseline compare; hints for drops, ECN, bandwidth mismatch; which pipes run CAKE |
+| `shaper_statistics` | Runtime stats with baseline compare; hints for unused rules, droptail load, many flows, ECN, bandwidth mismatch; which pipes run CAKE |
 | `audit_shaper_config` | Best-practice audit (schedulers, IPv6, bandwidth, CAKE entries that do nothing) |
 | `explain_shaper_config` | Plain-language config explanation |
 
@@ -473,6 +473,13 @@ its statistics belongs to the pipe's template flowset and says FIFO on an
 FQ-CoDel pipe too, so it is returned as `template_scheduler`. Each pipe also
 gets `running_scheduler`: `CAKE` when the os-cake plugin says so, otherwise null
 for unknown.
+
+`rule_stats` adds up the ipfw counters per rule uuid since the last apply, which
+resets them. It is null when the answer held no readable rule list, and a
+`STATISTICS_SHAPE` finding then says so. `baseline_delta` marks a rule whose
+counters went back with `counters_reset`. `not_checked` names what OPNsense does
+not send: drops, ECN of FQ-CoDel pipes, and the flows of queues on a pipe with
+FQ-CoDel, FQ-PIE, FIFO or CAKE.
 
 `cake_check` in the audit and the statistics is `read`, `not_installed` or
 `unreadable`. In the last case the audit has a `CAKE_UNCHECKED` warning. A pipe

@@ -9,6 +9,7 @@ from typing import TYPE_CHECKING, Any
 from opnsense_mcp.tools.shaper_settings import (
     fetch_shaper_statistics,
     search_shaper_pipes,
+    search_shaper_queues,
 )
 from opnsense_mcp.utils.shaper_cake import (
     CAKE_NOT_INSTALLED,
@@ -95,14 +96,25 @@ class ShaperStatisticsTool:
 
         try:
             statistics = await fetch_shaper_statistics(self.client)
+            # A failed read is {"status": "failed"} at HTTP 200, without items.
+            if not isinstance(statistics, dict) or not isinstance(
+                statistics.get("items"), list
+            ):
+                raise TypeError("OPNsense returned no statistics")  # noqa: TRY301
             pipes = await search_shaper_pipes(self.client)
+            queues = await search_shaper_queues(self.client)
+            cake = await read_view(self.client, with_state=False)
+            cake_pipes = cake_schedulers(cake.status) if cake.status else {}
             interpretation = interpret_statistics(
                 statistics,
                 pipes=pipes,
+                queues=queues,
+                cake_pipes=(
+                    None if cake.availability == CAKE_UNREADABLE else cake_pipes
+                ),
                 baseline_id=compare_baseline_id,
             )
             store_baseline(new_baseline_id, statistics)
-            cake = await read_view(self.client, with_state=False)
         except Exception as exc:
             logger.exception("Failed to get shaper statistics")
             return make_tool_response(
@@ -111,11 +123,10 @@ class ShaperStatisticsTool:
                 summary=f"**Error:** Failed to get statistics — {exc}",
             )
 
-        cake_pipes = cake_schedulers(cake.status) if cake.status else {}
         hints = list(interpretation.hints)
         if cake.availability == CAKE_UNREADABLE:
             hints.append(f"CAKE could not be checked: {cake.reason}")
-        summary = format_statistics_summary(statistics, interpretation)
+        summary = format_statistics_summary(interpretation)
         summary += (
             f"\n\nPipes running CAKE: {', '.join(cake_pipes)}. "
             if cake_pipes
@@ -134,6 +145,7 @@ class ShaperStatisticsTool:
             "verdict": interpretation.verdict,
             "rule_stats": interpretation.rule_stats,
             "baseline_delta": interpretation.baseline_delta,
+            "not_checked": interpretation.not_checked,
             "stored_baseline_id": new_baseline_id,
         }
 

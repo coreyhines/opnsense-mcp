@@ -578,18 +578,18 @@ def test_statistics_fixture_loads():
 
 
 def test_statistics_fixture_pipe_scheduler_is_fifo_with_fqcodel_layout():
-    """Runtime inner FIFO with flowset.sched_nr == pipe id is expected for fq_codel."""
+    """An fq_codel pipe shows its template flowset, whose FIFO is pipe + 65536."""
     stats = load("statistics.json")
     pipes = [i for i in stats["items"] if i.get("type") == "pipe"]
     assert len(pipes) == 2
     for pipe in pipes:
         assert pipe["scheduler"]["sched_type"] == "FIFO"
-        assert pipe["flowset"]["sched_nr"] == str(pipe["pipe"])
+        assert pipe["flowset"]["sched_nr"] == str(int(pipe["pipe"]) + 65536)
 
 
 def test_statistics_fixture_rule_pkts_nonzero():
     stats = load("statistics.json")
-    rules = [i for i in stats["items"] if i.get("type") == "rule"]
+    rules = [rule for item in stats["items"] for rule in item["rules"]]
     assert len(rules) == 2
     for rule in rules:
         assert rule["pkts"] > 0
