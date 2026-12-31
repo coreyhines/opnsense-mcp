@@ -246,6 +246,20 @@ async def test_cards_that_stay_unreadable_do_not_stop_a_restore(
     assert any(snapshot_id in hint for hint in result["hints"])
 
 
+async def test_a_restore_that_fails_still_says_that_the_origin_is_unknown(
+    firewall: ShaperFirewall, tmp_path: Path
+) -> None:
+    snapshot_id = await capture_pre_mutation_snapshot(firewall)
+    forget_origin(tmp_path, snapshot_id)
+    firewall.http_errors["/trafficshaper/settings/set_pipe"] = 500
+
+    result = await restore(firewall, snapshot_id)
+
+    assert result["status"] == "error"
+    assert result["structured"]["snapshot_origin"] == "unknown"
+    assert any(snapshot_id in hint for hint in result["hints"])
+
+
 async def test_a_write_says_when_its_snapshot_has_no_origin(
     firewall: ShaperFirewall,
 ) -> None:
@@ -266,6 +280,7 @@ async def test_spoofing_turned_off_after_the_snapshot(
     firewall: ShaperFirewall, hardware: str, origin: str
 ) -> None:
     """With and without a driver that tells the address below the spoofed one."""
+    del firewall.interfaces[1:]
     rows = copy.deepcopy(firewall.interfaces)
     firewall.interfaces[0].update(
         macaddr="02:00:00:00:00:01",

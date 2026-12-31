@@ -363,6 +363,7 @@ class RestoreShaperSnapshotTool:
                     "pre_restore_snapshot_id": pre_restore_id,
                 },
                 summary=f"**Error:** Restore failed — {exc}.{hint}",
+                hints=origin_hints,
                 snapshot_id=pre_restore_id,
             )
         recreated = [
