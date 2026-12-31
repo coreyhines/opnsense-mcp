@@ -1,0 +1,398 @@
+{
+  "status": "ok",
+  "items": [
+    {
+      "pipe": "10000",
+      "bw": "850.000 Mbit/s",
+      "delay": "0",
+      "burst": "0",
+      "flows": [],
+      "flowset": {
+        "flow_set_nr": "141072",
+        "queue_size": "50 sl.",
+        "flows": "0",
+        "buckets": "1",
+        "sched_nr": "75536",
+        "weight": "0",
+        "lmax": "0",
+        "pri": "0",
+        "queue_params": "droptail"
+      },
+      "scheduler": {
+        "sched_nr": "75536",
+        "sched_type": "FIFO",
+        "sched_flags": "0x0",
+        "sched_buckets": "0",
+        "sched_active": "0"
+      },
+      "description": "Download pipe",
+      "uuid": "00000011-0000-4000-8000-000000000000",
+      "type": "pipe",
+      "id": 10000,
+      "rules": []
+    },
+    {
+      "flow_set_nr": "141072",
+      "queue_size": "50 sl.",
+      "flows": [],
+      "buckets": "1",
+      "sched_nr": "75536",
+      "weight": "0",
+      "lmax": "0",
+      "pri": "0",
+      "queue_params": "droptail",
+      "type": "queue",
+      "template": true,
+      "pipe": 10000,
+      "id": "10000.141072",
+      "rules": []
+    },
+    {
+      "flow_set_nr": "10000",
+      "queue_size": "50 sl.",
+      "flows": [],
+      "buckets": "1",
+      "sched_nr": "10000",
+      "weight": "100",
+      "lmax": "0",
+      "pri": "0",
+      "queue_params": "droptail",
+      "description": "Download queue",
+      "uuid": "00000021-0000-4000-8000-000000000000",
+      "type": "queue",
+      "id": "10000.10000",
+      "rules": [
+        {
+          "rule": "60001",
+          "pkts": 3200000,
+          "bytes": 2500000000,
+          "accessed": "2026-07-01T10:00:00",
+          "accessed_epoch": 1782900000,
+          "attached_to": "10000",
+          "rule_uuid": "00000031-0000-4000-8000-000000000000",
+          "description": "Download"
+        },
+        {
+          "rule": "60002",
+          "pkts": 0,
+          "bytes": 0,
+          "accessed": "1970-01-01T00:00:00",
+          "accessed_epoch": 0,
+          "attached_to": "10000",
+          "rule_uuid": "00000032-0000-4000-8000-000000000000",
+          "description": "Download IPv6"
+        }
+      ]
+    },
+    {
+      "pipe": "10002",
+      "bw": "500.000 Kbit/s",
+      "delay": "0",
+      "burst": "0",
+      "flows": [],
+      "flowset": {
+        "flow_set_nr": "141074",
+        "queue_size": "50 sl.",
+        "flows": "0",
+        "buckets": "1",
+        "sched_nr": "75538",
+        "weight": "0",
+        "lmax": "0",
+        "pri": "0",
+        "queue_params": "droptail"
+      },
+      "scheduler": {
+        "sched_nr": "75538",
+        "sched_type": "FIFO",
+        "sched_flags": "0x0",
+        "sched_buckets": "0",
+        "sched_active": "1"
+      },
+      "description": "Lab pipe",
+      "uuid": "00000013-0000-4000-8000-000000000000",
+      "type": "pipe",
+      "id": 10002,
+      "rules": []
+    },
+    {
+      "flow_set_nr": "141074",
+      "queue_size": "50 sl.",
+      "flows": [
+        {
+          "BKT": "0",
+          "Prot": "ip",
+          "Source": "0.0.0.0/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 120000,
+          "bytes": 90000000,
+          "drop_pkt": 3,
+          "drop_bytes": 4500
+        }
+      ],
+      "buckets": "1",
+      "sched_nr": "75538",
+      "weight": "0",
+      "lmax": "0",
+      "pri": "0",
+      "queue_params": "droptail",
+      "type": "queue",
+      "template": true,
+      "pipe": 10002,
+      "id": "10002.141074",
+      "rules": [
+        {
+          "rule": "60005",
+          "pkts": 120000,
+          "bytes": 90000000,
+          "accessed": "2026-07-01T10:00:00",
+          "accessed_epoch": 1782900000,
+          "attached_to": "10002",
+          "rule_uuid": "00000035-0000-4000-8000-000000000000",
+          "description": "Lab"
+        }
+      ]
+    },
+    {
+      "pipe": "10001",
+      "bw": "34.000 Mbit/s",
+      "delay": "0",
+      "burst": "0",
+      "flows": [],
+      "flowset": {
+        "flow_set_nr": "141073",
+        "queue_size": "50 sl.",
+        "flows": "0",
+        "buckets": "1",
+        "sched_nr": "75537",
+        "weight": "0",
+        "lmax": "0",
+        "pri": "0",
+        "queue_params": "AQM CoDel target 5ms interval 100ms ECN"
+      },
+      "scheduler": {
+        "sched_nr": "75537",
+        "sched_type": "FIFO",
+        "sched_flags": "0x0",
+        "sched_buckets": "0",
+        "sched_active": "0"
+      },
+      "description": "Upload pipe",
+      "uuid": "00000012-0000-4000-8000-000000000000",
+      "type": "pipe",
+      "id": 10001,
+      "rules": []
+    },
+    {
+      "flow_set_nr": "141073",
+      "queue_size": "50 sl.",
+      "flows": [],
+      "buckets": "1",
+      "sched_nr": "75537",
+      "weight": "0",
+      "lmax": "0",
+      "pri": "0",
+      "queue_params": "AQM CoDel target 5ms interval 100ms ECN",
+      "type": "queue",
+      "template": true,
+      "pipe": 10001,
+      "id": "10001.141073",
+      "rules": []
+    },
+    {
+      "flow_set_nr": "10002",
+      "queue_size": "50 sl.",
+      "flows": [
+        {
+          "BKT": "1",
+          "Prot": "ip",
+          "Source": "192.0.2.1/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 101,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "2",
+          "Prot": "ip",
+          "Source": "192.0.2.2/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 102,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "3",
+          "Prot": "ip",
+          "Source": "192.0.2.3/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 103,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "4",
+          "Prot": "ip",
+          "Source": "192.0.2.4/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 104,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "5",
+          "Prot": "ip",
+          "Source": "192.0.2.5/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 105,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "6",
+          "Prot": "ip",
+          "Source": "192.0.2.6/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 106,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "7",
+          "Prot": "ip",
+          "Source": "192.0.2.7/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 107,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "8",
+          "Prot": "ip",
+          "Source": "192.0.2.8/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 108,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "9",
+          "Prot": "ip",
+          "Source": "192.0.2.9/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 109,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "10",
+          "Prot": "ip",
+          "Source": "192.0.2.10/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 110,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "11",
+          "Prot": "ip",
+          "Source": "192.0.2.11/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 111,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        },
+        {
+          "BKT": "12",
+          "Prot": "ip",
+          "Source": "192.0.2.12/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 112,
+          "bytes": 90000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        }
+      ],
+      "buckets": "64",
+      "sched_nr": "10001",
+      "weight": "10",
+      "lmax": "0",
+      "pri": "0",
+      "queue_params": "droptail",
+      "description": "Guest queue",
+      "uuid": "00000023-0000-4000-8000-000000000000",
+      "type": "queue",
+      "id": "10001.10002",
+      "rules": [
+        {
+          "rule": "60004",
+          "pkts": 250000,
+          "bytes": 200000000,
+          "accessed": "2026-07-01T10:00:00",
+          "accessed_epoch": 1782900000,
+          "attached_to": "10002",
+          "rule_uuid": "00000034-0000-4000-8000-000000000000",
+          "description": "Guests"
+        }
+      ]
+    },
+    {
+      "flow_set_nr": "10001",
+      "queue_size": "50 sl.",
+      "flows": [
+        {
+          "BKT": "0",
+          "Prot": "ip",
+          "Source": "0.0.0.0/0",
+          "Destination": "0.0.0.0/0",
+          "pkt": 2500,
+          "bytes": 1540000,
+          "drop_pkt": 0,
+          "drop_bytes": 0
+        }
+      ],
+      "buckets": "1",
+      "sched_nr": "10001",
+      "weight": "100",
+      "lmax": "0",
+      "pri": "0",
+      "queue_params": "AQM CoDel target 5ms interval 100ms ECN",
+      "description": "Upload queue",
+      "uuid": "00000022-0000-4000-8000-000000000000",
+      "type": "queue",
+      "id": "10001.10001",
+      "rules": [
+        {
+          "rule": "60003",
+          "pkts": 2000,
+          "bytes": 1500000,
+          "accessed": "2026-07-01T10:00:00",
+          "accessed_epoch": 1782900000,
+          "attached_to": "10001",
+          "rule_uuid": "00000033-0000-4000-8000-000000000000",
+          "description": "Upload"
+        },
+        {
+          "rule": "60003",
+          "pkts": 500,
+          "bytes": 40000,
+          "accessed": "2026-07-01T10:01:00",
+          "accessed_epoch": 1782900060,
+          "attached_to": "10001",
+          "rule_uuid": "00000033-0000-4000-8000-000000000000",
+          "description": "Upload"
+        }
+      ]
+    }
+  ]
+}

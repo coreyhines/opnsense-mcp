@@ -39,8 +39,12 @@ _NOT_TOOLS = frozenset(
     {
         "del_item",
         # CAKE settings and response keys of the shaper tools.
+        "baseline_delta",
         "cake_check",
         "cake_verification",
+        "counters_reset",
+        "drop_bytes",
+        "drop_pkt",
         "dummynet_module_change",
         "dummynet_module_effect",
         "not_checked",
@@ -49,6 +53,8 @@ _NOT_TOOLS = frozenset(
         "not_in_snapshot",
         "not_installed",
         "not_restored",
+        "queue_params",
+        "rule_stats",
         "running_scheduler",
         "snapshot_persisted",
         "subtick_scope",

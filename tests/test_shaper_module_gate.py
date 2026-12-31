@@ -684,7 +684,7 @@ async def test_apply_reports_a_deleted_pipe_the_kernel_still_holds(
 ) -> None:
     add_pipe(firewall)
     held = firewall._statistics()
-    held["items"][-1]["uuid"] = ""
+    next(i for i in held["items"] if i.get("uuid") == SECOND)["uuid"] = ""
     del firewall.pipes[SECOND]  # deleted with apply=false
     monkeypatch.setattr(firewall, "_statistics", lambda: held)
 

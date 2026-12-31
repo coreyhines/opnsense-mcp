@@ -158,8 +158,31 @@ async def test_shaper_statistics_baseline_delta(
 
     tool = ShaperStatisticsTool(mock_client)
     resp = await tool.execute({"baseline_id": "prior-run"})
-    assert resp["structured"]["baseline_delta"] is not None
+    assert resp["structured"]["baseline_delta"][DOWNLOAD_RULE_UUID] == {
+        "pkts_delta": 0,
+        "bytes_delta": 0,
+    }
+    assert resp["structured"]["rule_stats"][DOWNLOAD_RULE_UUID]["pkts"] == 1000
     assert resp["baseline_id"] != "prior-run"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("answer", [{"status": "failed"}, [], None])
+async def test_shaper_statistics_without_items_is_an_error(
+    mock_client: MockOPNsenseClient, monkeypatch: pytest.MonkeyPatch, answer: object
+) -> None:
+    """statisticsAction answers "failed" at HTTP 200 when its script gave nothing."""
+    request = mock_client._make_request
+
+    async def failing(method: str, endpoint: str, **kwargs: object) -> object:
+        if endpoint.endswith("/statistics"):
+            return answer
+        return await request(method, endpoint, **kwargs)
+
+    monkeypatch.setattr(mock_client, "_make_request", failing)
+    resp = await ShaperStatisticsTool(mock_client).execute({})
+    assert resp["status"] == "error"
+    assert "baseline_id" not in resp
 
 
 @pytest.mark.asyncio

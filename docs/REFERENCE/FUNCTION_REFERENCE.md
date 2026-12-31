@@ -464,7 +464,7 @@ outside this repository because they describe a specific deployment.
 | `list_shaper_queues` / `get_shaper_queue` | Queue inventory and detail (`row_count`, `fetch_all`) |
 | `list_shaper_rules` / `get_shaper_rule` | Rule inventory and detail (`row_count`, `fetch_all`) |
 | `get_shaper_settings` | Global shaper settings summary |
-| `shaper_statistics` | Runtime stats with baseline compare; hints for drops, ECN, bandwidth mismatch; which pipes run CAKE |
+| `shaper_statistics` | Runtime stats with baseline compare; hints for unused rules, droptail load, many flows, ECN, bandwidth mismatch; which pipes run CAKE |
 | `audit_shaper_config` | Best-practice audit (schedulers, IPv6, bandwidth, CAKE entries that do nothing) |
 | `explain_shaper_config` | Plain-language config explanation |
 
@@ -473,6 +473,21 @@ its statistics belongs to the pipe's template flowset and says FIFO on an
 FQ-CoDel pipe too, so it is returned as `template_scheduler`. Each pipe also
 gets `running_scheduler`: `CAKE` when the os-cake plugin says so, otherwise null
 for unknown.
+
+`rule_stats` adds up the ipfw counters per rule uuid since the last apply, which
+resets them. It is null when the answer had items but no readable rule list, and a
+`STATISTICS_SHAPE` finding then says so. It is empty when no pipe or no rule is
+running, with a `NO_PIPES_RUNNING` or `NO_RULES_RUNNING` finding.
+
+An apply restarts the counters of all rules together. When one of them went back,
+or a rule came or went, every rule in `baseline_delta` has `counters_reset` and no
+numbers. A restart after which every counter has passed its baseline again cannot
+be seen, so take a new baseline after an apply.
+
+`not_checked` names what OPNsense does not send: drops, ECN of FQ-CoDel and FQ-PIE
+pipes, and the flows of queues on a pipe with FQ-CoDel, FQ-PIE, FIFO or CAKE. It
+also names checks that need a pipe's scheduler when that is unknown, as when CAKE
+could not be read.
 
 `cake_check` in the audit and the statistics is `read`, `not_installed` or
 `unreadable`. In the last case the audit has a `CAKE_UNCHECKED` warning. A pipe

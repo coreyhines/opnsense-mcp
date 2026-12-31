@@ -255,8 +255,9 @@ class InterpretationResult:
 
     verdict: str  # success|warning|error|critical
     hints: list[str]
-    rule_stats: dict[str, Any]
+    rule_stats: dict[str, Any] | None  # None when the rules could not be read
     baseline_delta: dict[str, Any] | None = None
+    not_checked: list[str] = field(default_factory=list)
 
 
 # ---------------------------------------------------------------------------
