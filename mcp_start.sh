@@ -19,7 +19,7 @@ if [ -f ~/.env ]; then
     echo "Loading environment from ~/.env" >&2
     set -a
     # shellcheck disable=SC1090
-    source ~/.env
+    source ~/.env >&2
     set +a
 fi
 

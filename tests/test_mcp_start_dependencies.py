@@ -45,7 +45,7 @@ def _write_stub(python: pathlib.Path) -> None:
 
 
 def _run_start_script(
-    tmp_path: pathlib.Path, *files: str, **stub_env: str
+    tmp_path: pathlib.Path, *files: str, dotenv: str = "", **stub_env: str
 ) -> tuple[subprocess.CompletedProcess[str], list[str]]:
     """Run a copy of mcp_start.sh beside `files`; return it and the calls made."""
     project = tmp_path / "project"
@@ -59,9 +59,10 @@ def _run_start_script(
     _write_stub(bin_dir / "python3")
 
     calls = tmp_path / "calls"
-    # An empty HOME keeps the script away from the real ~/.env.
+    # A HOME of its own keeps the script away from the real ~/.env.
     home = tmp_path / "home"
     home.mkdir()
+    (home / ".env").write_text(dotenv)
     result = subprocess.run(
         ["/bin/bash", str(script)],
         env={
@@ -138,6 +139,21 @@ def test_a_healthy_venv_starts_without_installing(
     assert result.returncode == 0, result.stderr
     assert calls == ["-c import pydantic", "opnsense_mcp/server.py"]
     assert result.stdout == ""
+
+
+def test_a_printing_dotenv_stays_off_stdout(tmp_path: pathlib.Path) -> None:
+    """~/.env is sourced as shell code, so a command in it can print.
+
+    Its variables must still reach the script: NO_PYDANTIC triggers the install.
+    """
+    result, calls = _run_start_script(
+        tmp_path, "requirements.txt", dotenv="echo from dotenv\nNO_PYDANTIC=1\n"
+    )
+
+    assert result.returncode == 0, result.stderr
+    assert [c for c in calls if "pip install" in c]
+    assert result.stdout == ""
+    assert "from dotenv" in result.stderr
 
 
 @pytest.mark.parametrize(
