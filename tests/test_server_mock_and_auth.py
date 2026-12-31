@@ -257,9 +257,10 @@ def test_main_serves_http_with_the_secret_check(
     """What main() runs is the server with the verifier, on each transport."""
     served: list[Any] = []
     monkeypatch.setattr(
-        "fastmcp.FastMCP.run", lambda self, **_kw: served.append(self.auth)
+        "fastmcp.FastMCP.run",
+        lambda self, **kw: served.append((kw["transport"], type(self.auth))),
     )
     monkeypatch.setattr(entry, "setup_logging", lambda *_a: None)
     monkeypatch.setattr("sys.argv", ["main.py", "--transport", transport])
     entry.main()
-    assert [type(auth) for auth in served] == [server.SharedSecretVerifier]
+    assert served == [(transport, server.SharedSecretVerifier)]

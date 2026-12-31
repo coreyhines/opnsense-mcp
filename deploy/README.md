@@ -51,10 +51,11 @@ The MCP server does, with one shared secret. Caddy does not: it terminates TLS
 and passes the `Authorization` header through unchecked.
 
 - Every route the server registers answers 401 unless the request carries
-  `Authorization: Bearer $MCP_SECRET_KEY`. Unknown paths answer 404.
-- Without a usable secret (unset, blank, or a shipped placeholder) an HTTP
-  transport does not start. Length is not checked; `install.sh` generates 32
-  random bytes.
+  `Authorization: Bearer $MCP_SECRET_KEY`. Without it a caller gets at most a
+  404 (unknown path), a 405 (wrong method) or a trailing-slash redirect.
+- An HTTP transport does not start when the secret is unset, blank, or listed
+  in `PLACEHOLDER_SECRETS` (`opnsense_mcp/server.py`). Its strength is not
+  checked; `install.sh` generates 32 random bytes.
 - stdio has no check. The process that started the server is the caller.
 
 What this accepts:
