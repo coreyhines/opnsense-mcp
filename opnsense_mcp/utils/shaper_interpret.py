@@ -216,17 +216,23 @@ def _read_rules(
 
 
 def _counters_reset(
-    rule_stats: dict[str, Any], prior_stats: dict[str, Any], *, complete: bool
+    rule_stats: dict[str, Any],
+    prior_stats: dict[str, Any],
+    *,
+    complete: bool,
+    prior_complete: bool,
 ) -> bool:
     """Whether ipfw was reloaded since the baseline, as far as this shows.
 
     An apply flushes ipfw, so the counters of all rules restart together: one
     that went back speaks for all. So does a rule that came or went, as only a
-    reload does that, but not if a rule may be missing because it could not be
-    read (*complete* is False). Once every counter is past its baseline again,
+    reload does that, but not if the answer that lacks it was not *complete* and may
+    hold it unread. Once every counter is past its baseline again,
     a restart no longer shows.
     """
-    if complete and rule_stats.keys() != prior_stats.keys():
+    added = rule_stats.keys() - prior_stats.keys()
+    removed = prior_stats.keys() - rule_stats.keys()
+    if (added and prior_complete) or (removed and complete):
         return True
     return any(
         rule_stats[uuid][key] < prior_stats[uuid][key]
@@ -447,10 +453,15 @@ def interpret_statistics(
             )
         else:
             prior_stats, prior_problems = _read_rules(prior.get("items") or [])
-            complete = not problems and not prior_problems
+            complete = not problems
             problems += [f"in the baseline, {text}" for text in prior_problems]
             if rule_stats is not None and prior_stats is not None:
-                reset = _counters_reset(rule_stats, prior_stats, complete=complete)
+                reset = _counters_reset(
+                    rule_stats,
+                    prior_stats,
+                    complete=complete,
+                    prior_complete=not prior_problems,
+                )
                 baseline_delta = _compute_baseline_delta(
                     rule_stats, prior_stats, reset=reset
                 )

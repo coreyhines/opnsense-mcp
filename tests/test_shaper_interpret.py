@@ -203,6 +203,25 @@ def test_an_unreadable_rule_is_no_sign_of_a_restart(
     assert found(result, "COUNTERS_RESET") == []
 
 
+def test_a_new_rule_shows_a_restart_beside_an_unreadable_one(stats: dict) -> None:
+    store_baseline("a", copy.deepcopy(stats))
+    _a_rule_was_added(stats)
+    item(stats, "Download queue")["rules"][0]["pkts"] = None
+    result = interpret_statistics(stats, baseline_id="a")
+    assert result.baseline_delta[uid(33)] == RESET
+
+
+def test_a_missing_rule_shows_a_restart_beside_an_unreadable_baseline(
+    stats: dict,
+) -> None:
+    prior = copy.deepcopy(stats)
+    item(prior, "Download queue")["rules"][0]["pkts"] = None
+    store_baseline("a", prior)
+    _a_rule_was_removed(stats)
+    result = interpret_statistics(stats, baseline_id="a")
+    assert result.baseline_delta[uid(33)] == RESET
+
+
 def test_an_unreadable_part_of_the_baseline_is_said(stats: dict) -> None:
     """Else a rule that could not be counted then looks like new traffic."""
     prior = copy.deepcopy(stats)
