@@ -37,6 +37,8 @@ def _ensure_runtime_deps() -> None:
     else:
         return
 
+    # Installers print to stdout, which is the MCP channel under stdio, so every
+    # install below sends its output to stderr.
     pip = [sys.executable, "-m", "pip"]
     try:
         subprocess.run(  # nosec B603
@@ -46,6 +48,7 @@ def _ensure_runtime_deps() -> None:
         subprocess.run(  # nosec B603
             [sys.executable, "-m", "ensurepip", "--upgrade", "--default-pip"],
             check=True,
+            stdout=sys.stderr,
         )
 
     install = [*pip, "install", "--no-cache-dir"]
@@ -54,11 +57,17 @@ def _ensure_runtime_deps() -> None:
         req = root / "requirements.txt"
         if req.is_file():
             subprocess.run(  # nosec B603
-                [*install, "-r", str(req)], cwd=str(root), check=True
+                [*install, "-r", str(req)],
+                cwd=str(root),
+                check=True,
+                stdout=sys.stderr,
             )
             return
         subprocess.run(  # nosec B603
-            [*install, str(root)], cwd=str(root), check=True
+            [*install, str(root)],
+            cwd=str(root),
+            check=True,
+            stdout=sys.stderr,
         )
         return
 
@@ -87,7 +96,9 @@ def _ensure_runtime_deps() -> None:
         )
         return
 
-    subprocess.run([*install, *pins], check=True)  # nosec B603
+    subprocess.run(  # nosec B603
+        [*install, *pins], check=True, stdout=sys.stderr
+    )
 
 
 _ensure_runtime_deps()

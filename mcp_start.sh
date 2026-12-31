@@ -92,16 +92,17 @@ if [ -n "${VIRTUAL_ENV:-}" ]; then
     PY="$VIRTUAL_ENV/bin/python3"
     if ! "$PY" -c "import pydantic" 2>/dev/null; then
         echo "Python deps missing in venv; installing..." >&2
+        # Installers print to stdout, which is the MCP channel: hence the >&2 below.
         if ! "$PY" -m pip --version >/dev/null 2>&1; then
             echo "pip missing from venv; running ensurepip..." >&2
-            "$PY" -m ensurepip --upgrade --default-pip
+            "$PY" -m ensurepip --upgrade --default-pip >&2
         fi
         export PIP_DISABLE_PIP_VERSION_CHECK=1
         if [ -f "$SCRIPT_DIR/requirements.txt" ]; then
-            "$PY" -m pip install --no-cache-dir -r "$SCRIPT_DIR/requirements.txt"
+            "$PY" -m pip install --no-cache-dir -r "$SCRIPT_DIR/requirements.txt" >&2
         elif [ -f "$SCRIPT_DIR/pyproject.toml" ]; then
             echo "requirements.txt not in image; pip install from pyproject.toml..." >&2
-            "$PY" -m pip install --no-cache-dir "$SCRIPT_DIR"
+            "$PY" -m pip install --no-cache-dir "$SCRIPT_DIR" >&2
         else
             echo "error: cannot install dependencies: neither requirements.txt nor pyproject.toml is in $SCRIPT_DIR" >&2
             echo "Restore them (use a full checkout), or install the dependencies into $VIRTUAL_ENV first." >&2
