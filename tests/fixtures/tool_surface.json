@@ -2547,6 +2547,56 @@
       "type": "object"
     }
   },
+  "provision_wg_peer": {
+    "description": "Create a road-warrior WireGuard client from its public key: picks the next free tunnel address and returns the client's config with a placeholder for the private key. Stages by default",
+    "inputSchema": {
+      "properties": {
+        "allowed_ips": {
+          "description": "provision_peer: networks the client sends through the tunnel, by default the value stored on the instance, else everything",
+          "optional": true,
+          "type": "string"
+        },
+        "apply": {
+          "default": false,
+          "description": "Load the change now. Omitted, the peer is written to config and left staged until something else applies it.",
+          "optional": true,
+          "type": "boolean"
+        },
+        "endpoint": {
+          "description": "provision_peer: public host[:port] the client dials, by default the value stored on the instance",
+          "optional": true,
+          "type": "string"
+        },
+        "instance": {
+          "description": "The instance to join, by name or uuid",
+          "type": "string"
+        },
+        "keepalive": {
+          "optional": true,
+          "type": "string"
+        },
+        "name": {
+          "description": "Peer name",
+          "type": "string"
+        },
+        "peer_dns": {
+          "description": "provision_peer: DNS servers for the client, by default the value stored on the instance",
+          "optional": true,
+          "type": "string"
+        },
+        "pubkey": {
+          "description": "The client's public key, generated on the device. Never pass a private key or a config block",
+          "type": "string"
+        }
+      },
+      "required": [
+        "name",
+        "pubkey",
+        "instance"
+      ],
+      "type": "object"
+    }
+  },
   "reconcile_npt": {
     "description": "Compare each NPTv6 rule's external prefix against the delegated prefix its interface currently holds, and optionally rewrite the drifted ones",
     "inputSchema": {

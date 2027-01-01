@@ -25,7 +25,7 @@ The floor is lower than it should be for a reason worth knowing: MCP gives
 every tool a complete schema with no cross-tool reference, so `apply` is stored
 13 times no matter how canonical its definition is.
 
-Result: 139 operations behind 15 names.
+Result: 140 operations behind 15 names.
 """
 
 from __future__ import annotations
@@ -250,6 +250,7 @@ GROUPS: dict[str, tuple[str, dict[str, str]]] = {
             "set_peer": "set_wg_peer",
             "create_peer": "create_wg_peer",
             "delete_peer": "delete_wg_peer",
+            "provision_peer": "provision_wg_peer",
             "toggle": "toggle_wg",
         },
     ),
