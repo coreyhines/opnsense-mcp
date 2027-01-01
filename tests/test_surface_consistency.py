@@ -136,6 +136,27 @@ async def test_dns_override_delete_that_failed_is_not_marked_deleted() -> None:
     assert result.get("deleted") is not True
 
 
+@pytest.mark.parametrize("applied", [True, False])
+async def test_dns_override_delete_reports_what_the_apply_answered(
+    applied: bool,
+) -> None:
+    """Unbound keeps serving the record until the reload has run."""
+    from opnsense_mcp.tools.rmdns import RmdnsTool
+
+    class Client:
+        async def del_host_override(self, uuid: str) -> dict[str, Any]:
+            return {"result": "deleted"}
+
+        async def reconfigure_unbound(self) -> dict[str, Any]:
+            return {"applied": applied} | ({} if applied else {"apply_error": "no"})
+
+    result = await RmdnsTool(Client()).execute({"uuid": "abc"})
+
+    assert result["deleted"] is True
+    assert result["applied"] is applied
+    assert result.get("apply_error") == (None if applied else "no")
+
+
 # --- 5. An applied move is not `planned` ------------------------------------
 
 HOST_ROW = {
@@ -158,6 +179,8 @@ def _dnsmasq_provider() -> Any:
             return {"rows": [HOST_ROW], "total": 1}
         if "get_host" in endpoint:
             return {"host": HOST_ROW}
+        if "leases/search" in endpoint:
+            return {"rows": [], "total": 0}
         return {"result": "saved", "status": "ok"}
 
     return DnsmasqProvider(make_request)

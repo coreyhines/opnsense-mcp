@@ -55,28 +55,27 @@ def test_init_does_not_probe_endpoints_via_http(client_config):
         mock_session = MagicMock()
         mock_session_cls.return_value = mock_session
         OPNsenseClient(client_config)
-        mock_session.get.assert_not_called()
+        mock_session.request.assert_not_called()
 
 
 async def test_lazy_endpoint_detects_on_first_call_and_caches(client_config):
     """Endpoint probe runs once on first get_firewall_logs call; not on second."""
     with patch("opnsense_mcp.utils.api.requests.Session") as mock_session_cls:
         mock_session = MagicMock()
-        mock_session.get.return_value = MagicMock(status_code=200)
         mock_session.request.return_value = MagicMock(status_code=200, json=list)
         mock_session_cls.return_value = mock_session
         client = OPNsenseClient(client_config)
 
         # No HTTP at init
-        mock_session.get.assert_not_called()
+        mock_session.request.assert_not_called()
 
-        # First call triggers probe
+        # First call triggers the probe, then fetches
         await client.get_firewall_logs()
-        assert mock_session.get.call_count == 1
+        assert mock_session.request.call_count == 2
 
         # Second call must NOT re-probe
         await client.get_firewall_logs()
-        assert mock_session.get.call_count == 1, (
+        assert mock_session.request.call_count == 3, (
             "Probe must be cached after first detection"
         )
 

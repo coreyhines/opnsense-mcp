@@ -50,6 +50,8 @@ OPNSENSE_FIREWALL_HOST=your.firewall.host
 MCP_SECRET_KEY=
 ```
 
+The firewall's TLS certificate is always verified, so `OPNSENSE_FIREWALL_HOST` must be a name the certificate covers. For a private CA or a self-signed certificate, set `OPNSENSE_CA_BUNDLE`; see [`deploy/TLS.md`](deploy/TLS.md#connection-to-the-firewall).
+
 ### 2) Choose mode
 
 #### Mode A: `STDIO` (local IDE/client)

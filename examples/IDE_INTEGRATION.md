@@ -89,11 +89,10 @@ Use **`~/.env`** (copy from `examples/.env.example`). See `opnsense_mcp/utils/en
 
 Typical variables:
 
-- `OPNSENSE_FIREWALL_HOST`: Hostname or IP of your OPNsense firewall
+- `OPNSENSE_FIREWALL_HOST`: Hostname of your OPNsense firewall, as its TLS certificate names it
 - `OPNSENSE_API_KEY`: API key for authentication
 - `OPNSENSE_API_SECRET`: API secret for authentication
-- `OPNSENSE_SSL_VERIFY`: `true` or `false` (default `false`, since OPNsense ships a self-signed cert)
-- `OPNSENSE_CA_BUNDLE`: path to a CA bundle to verify the firewall against; setting it turns verification on
+- `OPNSENSE_CA_BUNDLE`: PEM file of a private CA or a self-signed certificate. The certificate is always verified; see [`deploy/TLS.md`](../deploy/TLS.md#connection-to-the-firewall)
 - `DEBUG`, `LOG_LEVEL`: optional development toggles
 
 ## Development Tools

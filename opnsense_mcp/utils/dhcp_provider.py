@@ -95,6 +95,8 @@ def _is_active_probe_response(response: dict[str, Any] | list[Any]) -> bool:
 
 async def detect_dhcp_backend(make_request: MakeRequestFn) -> DHCPProvider:
     """Probe OPNsense API and return the detected DHCP backend provider."""
+    from opnsense_mcp.utils.api import TLSVerificationError  # api imports this module
+
     for probe_endpoint, provider_cls in _BACKEND_PROBES:
         try:
             response = await make_request("GET", probe_endpoint)
@@ -108,6 +110,8 @@ async def detect_dhcp_backend(make_request: MakeRequestFn) -> DHCPProvider:
             provider = provider_cls(make_request)
             logger.info("Detected DHCP backend: %s", provider.name)
             return provider
+        except TLSVerificationError:
+            raise
         except Exception:
             logger.debug(
                 "DHCP probe failed for %s endpoint: %s",

@@ -1,5 +1,6 @@
 """DHCP lease deletion tool for OPNsense."""
 
+import asyncio
 import logging
 from typing import Any
 
@@ -154,8 +155,17 @@ class DHCPLeaseDeleteTool:
             errors = []
 
             # Get current leases to find matches
-            dhcpv4_leases = await self.client.get_dhcpv4_leases()
-            dhcpv6_leases = await self.client.get_dhcpv6_leases()
+            dhcpv4_leases, dhcpv6_leases = await asyncio.gather(
+                self.client.get_dhcpv4_leases(),
+                self.client.get_dhcpv6_leases(),
+                return_exceptions=True,
+            )
+            if isinstance(dhcpv4_leases, BaseException):
+                errors.append(f"Could not read the IPv4 leases: {dhcpv4_leases}")
+                dhcpv4_leases = []
+            if isinstance(dhcpv6_leases, BaseException):
+                errors.append(f"Could not read the IPv6 leases: {dhcpv6_leases}")
+                dhcpv6_leases = []
 
             # Find matching IPv4 leases
             matching_v4 = self._find_lease_by_criteria(dhcpv4_leases, hostname, ip, mac)

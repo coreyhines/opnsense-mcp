@@ -12,7 +12,6 @@ import argparse
 import base64
 import json
 import logging
-import ssl
 import sys
 from pathlib import Path
 from typing import Any
@@ -43,12 +42,8 @@ class OPNsenseClient:
         self.base_url = f"https://{self.host}"
         self.api_url = f"{self.base_url}/api"
 
-        # Configure SSL context to ignore verification
-        ssl._create_default_https_context = ssl._create_unverified_context
-
         # Setup session for requests
         self.session = requests.Session()
-        self.session.verify = False
         self.session.headers.update(
             {
                 "Authorization": f"Basic {self._get_basic_auth()}",

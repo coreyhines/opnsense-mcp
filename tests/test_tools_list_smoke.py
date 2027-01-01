@@ -13,7 +13,9 @@ import secrets
 import socket
 import subprocess
 import sys
+import threading
 import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
 from pathlib import Path
 
 import pytest
@@ -82,6 +84,44 @@ def test_a_non_http_url_is_refused_before_any_read(
     with pytest.raises(ValueError):
         smoke.fetch(url, "k")
     assert smoke.main([url]) == 2
+
+
+@pytest.mark.parametrize("status", [301, 302, 303, 307, 308])
+def test_the_bearer_does_not_follow_a_redirect(
+    status: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """urllib repeats the Authorization header to wherever it is sent."""
+    seen: list[str | None] = []
+
+    class Target(BaseHTTPRequestHandler):
+        def _answer(self) -> None:
+            seen.append(self.headers.get("Authorization"))
+            self.send_response(200)
+            self.end_headers()
+
+        do_GET = do_POST = _answer  # noqa: N815 - names the base class calls
+
+        def log_message(self, *args: object) -> None:
+            """Stay quiet."""
+
+    class Redirect(Target):
+        def do_POST(self) -> None:
+            self.send_response(status)
+            self.send_header("Location", f"http://localhost:{target.server_port}/")
+            self.end_headers()
+
+    with (
+        HTTPServer(("127.0.0.1", 0), Target) as target,
+        HTTPServer(("127.0.0.1", 0), Redirect) as first,
+    ):
+        for server in (target, first):
+            threading.Thread(target=server.serve_forever, daemon=True).start()
+        monkeypatch.setenv("MCP_SECRET_KEY", "k")
+        code = smoke.main([f"http://127.0.0.1:{first.server_port}/mcp"])
+        for server in (target, first):
+            server.shutdown()
+    assert seen == []
+    assert code == 2
 
 
 def _free_port() -> int:

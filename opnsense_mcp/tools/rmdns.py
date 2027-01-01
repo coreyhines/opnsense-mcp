@@ -64,17 +64,21 @@ class RmdnsTool:
                     "error": f"Delete failed: {result}",
                 }
 
-            await self.client.reconfigure_unbound()
+            apply_result = await self.client.reconfigure_unbound()
 
-            return {
+            response = {
                 "uuid": uuid,
                 # Every delete exposes a `deleted` boolean, so a caller can
                 # assert on one structured field rather than on which keys a
                 # particular delete happens to return.
                 "deleted": True,
-                "applied": True,
+                # False while Unbound still serves the deleted record.
+                "applied": apply_result.get("applied", False),
                 "status": "success",
             }
+            if "apply_error" in apply_result:
+                response["apply_error"] = apply_result["apply_error"]
+            return response
         except Exception as e:
             logger.exception("Failed to delete DNS host override")
             return {"status": "error", "error": str(e)}

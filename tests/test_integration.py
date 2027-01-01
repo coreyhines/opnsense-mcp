@@ -306,12 +306,7 @@ async def main() -> None:
         # Initialize API client
         from opnsense_mcp.utils.api import OPNsenseClient
 
-        client = OPNsenseClient(
-            api_key=config["api_key"],
-            api_secret=config["api_secret"],
-            firewall_host=config["firewall_host"],
-            verify_ssl=config.get("verify_ssl", False),
-        )
+        client = OPNsenseClient(config)
 
         # Run tests
         success = await run_tool_tests(client, args.tool)
