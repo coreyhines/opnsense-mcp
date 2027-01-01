@@ -9,6 +9,7 @@ from typing import Any
 
 import paramiko
 
+from opnsense_mcp.tools.interface_list import InterfaceListTool
 from opnsense_mcp.utils.env import load_opnsense_env
 from opnsense_mcp.utils.ssh_client import OPNsenseSSHClient
 
@@ -294,6 +295,56 @@ class PacketCaptureTool2:
             "success": len(errors) == 0,
         }
 
+    async def _resolve_device(self, interface: str) -> tuple[str | None, str]:
+        """Find the OS device a caller's interface name means, never by guessing.
+
+        Returns (device, "") or (None, reason). A name the interface list does
+        not resolve is used as given only when the firewall itself lists it as
+        a device. tcpdump is no such check: it reads ``-i 1`` as the first
+        device of its own list, and its failure would look like a capture
+        without packets.
+        """
+        if not isinstance(interface, str) or not interface.strip():
+            return None, "No interface name given"
+
+        listing = await InterfaceListTool(self.client).execute({"resolve": interface})
+        if listing.get("resolved_device"):
+            return listing["resolved_device"], ""
+        if listing.get("status") == "success":
+            reason = f"Interface {interface!r} is not in the interface list"
+        else:
+            reason = (
+                f"The interface list could not be read, so {interface!r} cannot "
+                f"be matched to a device: {listing.get('error')}"
+            )
+
+        try:
+            client = self._get_client()
+            try:
+                _stdin, stdout, _stderr = client.exec_command("ifconfig -l")  # nosec B601 — static command
+                devices = stdout.read().decode(errors="replace").split()
+            finally:
+                client.close()
+        except Exception as e:
+            logger.warning("Failed to read the device list: %s", e)
+            return None, f"{reason}. The device list could not be read either: {e}"
+        if interface in devices:
+            return interface, ""
+        return None, f"{reason}. The firewall has no device of that name either"
+
+    @staticmethod
+    def _unresolved(interface: str, problem: str) -> dict[str, Any]:
+        """The answer when no device can be chosen; nothing was run on one."""
+        return {
+            "status": "error",
+            "error": problem,
+            "requested_interface": interface,
+            "guidance": (
+                "Use diagnostics(action='interfaces') to see the interfaces, or "
+                "pass the exact device name."
+            ),
+        }
+
     async def start_capture(
         self,
         interface: str = "wan",
@@ -309,69 +360,10 @@ class PacketCaptureTool2:
         - mode: 'raw' (default) streams pcap data; 'text' streams human-readable tcpdump output (-nnevvvi).
         Always resolves logical interface names to OS device names. Returns error if resolution fails.
         """
-        import logging
-
-        from opnsense_mcp.tools.interface_list import InterfaceListTool
-
         requested_iface = interface
-        resolved_iface = interface
-
-        # Try to resolve interface name using InterfaceListTool
-        try:
-            ilt = InterfaceListTool(self.client)
-            result = await ilt.execute({"resolve": interface})
-            if result.get("resolved_device"):
-                resolved_iface = result["resolved_device"]
-                logging.getLogger(__name__).info(
-                    "Resolved the interface to %s", resolved_iface
-                )
-            else:
-                # If resolution failed, try to use the interface name directly
-                # Check if it's already a valid device name
-                iface_list = (await ilt.execute({})).get("interfaces", {})
-                if interface in iface_list:
-                    resolved_iface = interface
-                    logging.getLogger(__name__).info(
-                        "Using the interface as given, it exists"
-                    )
-                else:
-                    # Try common mappings
-                    common_mappings = {
-                        "wan": "ax1",
-                        "lan": "ax0_vlan2",
-                        "wifi": "ax0_vlan81",
-                        "guest": "ax0_vlan4",
-                        "lab": "ax0_vlan3",
-                        "mgmt": "igb3",
-                    }
-                    if interface.lower() in common_mappings:
-                        resolved_iface = common_mappings[interface.lower()]
-                        logging.getLogger(__name__).info(
-                            "Mapped the interface to %s", resolved_iface
-                        )
-                    else:
-                        # Last resort: assume it's already a device name
-                        resolved_iface = interface
-                        logging.getLogger(__name__).warning(
-                            "Could not resolve the interface, using it as given"
-                        )
-        except Exception as e:
-            logging.getLogger(__name__).warning(
-                "Failed to resolve the interface: %s", e
-            )
-            # Fallback to common mappings
-            common_mappings = {
-                "wan": "ax1",
-                "lan": "ax0_vlan2",
-                "wifi": "ax0_vlan81",
-                "guest": "ax0_vlan4",
-                "lab": "ax0_vlan3",
-                "mgmt": "igb3",
-            }
-            if interface.lower() in common_mappings:
-                resolved_iface = common_mappings[interface.lower()]
-            else:
-                resolved_iface = interface
+        resolved_iface, problem = await self._resolve_device(interface)
+        if resolved_iface is None:
+            return self._unresolved(interface, problem)
 
         safe_iface = shlex.quote(resolved_iface)
 
@@ -733,28 +725,6 @@ class PacketCaptureTool2:
                     "guidance": "There may be an SSH or permission issue.",
                 }
 
-            # Test interface availability
-            try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(
-                    f"ifconfig {shlex.quote(interface)}"
-                )  # nosec B601 — inputs sanitized via shlex.quote
-                ifconfig_err = stderr.read().decode()
-                if "not found" in ifconfig_err or "No such interface" in ifconfig_err:
-                    client.close()
-                    return {
-                        "status": "error",
-                        "error": f"Interface '{interface}' not found.",
-                        "guidance": "Available interfaces: wan, lan, wifi, guest, lab, mgmt, or specific device names like ax1, ax0_vlan81. Try diagnostics(action='interfaces') to see all available interfaces.",
-                    }
-                client.close()
-            except Exception as e:
-                return {
-                    "status": "error",
-                    "error": f"Failed to check interface '{interface}': {str(e)}",
-                    "guidance": "There may be an SSH or permission issue.",
-                }
-
             # If all validations pass, proceed with capture
             return await self.start_capture(
                 interface,
@@ -820,8 +790,11 @@ class PacketCaptureTool2:
 
         elif action == "test_interface":
             # Test interface availability directly
-            interface = params.get("interface", "ax1")
-            cmd = f"ifconfig {interface}"
+            interface = params.get("interface", "wan")
+            device, problem = await self._resolve_device(interface)
+            if device is None:
+                return self._unresolved(interface, problem)
+            cmd = f"ifconfig {shlex.quote(device)}"
             try:
                 client = self._get_client()
                 stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
@@ -832,7 +805,7 @@ class PacketCaptureTool2:
                     return {
                         "status": "error",
                         "error": f"Interface '{interface}' not found",
-                        "guidance": "Use diagnostics(action='interfaces') to see available interfaces, or try common names like 'wan', 'lan', 'wifi'.",
+                        "guidance": "Use diagnostics(action='interfaces') to see available interfaces.",
                     }
                 return {
                     "status": "success",

@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from opnsense_mcp.tools.firewall_logs import FirewallLogsTool
+from opnsense_mcp.tools.get_logs import GetLogsTool
 from opnsense_mcp.utils.firewall_log_normalize import normalize_log_dict
 
 FIX = Path(__file__).parent / "fixtures" / "opnsense-26.7.3"
@@ -75,3 +76,24 @@ async def test_an_unreadable_overview_still_filters_by_device() -> None:
     logs = await tool.get_firewall_logs(limit=50, interface="ax1")
 
     assert {row["interface"] for row in logs} == {"ax1"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "overview", [RuntimeError("overview down"), [], {"error": "unavailable"}, [{}]]
+)
+@pytest.mark.parametrize("asked", ["wan", "opt13", "ax9"])
+async def test_a_name_is_an_error_when_the_overview_is_unread(
+    asked: str, overview: Any
+) -> None:
+    """Rows would be missing from an answer that says success."""
+    tool = GetLogsTool(client=_tool(overview=overview).client)
+
+    result = await tool.execute({"interface": asked})
+
+    assert result["status"] == "error"
+    assert result["logs"] == []
+    assert "total_retrieved" not in result
+    if isinstance(overview, Exception):
+        assert str(overview) in result["error"]
+    assert (await tool.execute({}))["status"] == "success"

@@ -287,7 +287,7 @@ pf_statistics
 
 **Parameters**:
 - `action` (optional): start, stop, fetch, or diagnose (default: "start")
-- `interface` (optional): Interface to capture on (default: "wan")
+- `interface` (optional): Interface to capture on (default: "wan"): an identifier, a description or an exact device name. It is an error when the firewall cannot confirm the name
 - `filter` (optional): BPF filter expression for packet filtering
 - `duration` (optional): Duration in seconds (default: 30)
 - `count` (optional): Packet count limit

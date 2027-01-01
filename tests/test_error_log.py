@@ -317,10 +317,13 @@ async def test_moving_a_host_override_never_logs_the_record(
 
 
 class WorkingSsh:
-    """An SSH session on which every command succeeds without output."""
+    """An SSH session on which every command succeeds."""
 
-    def exec_command(self, _command: str) -> tuple[Any, Any, Any]:
-        out = io.BytesIO(b"")
+    def __init__(self, devices: str = "") -> None:
+        self.devices = devices
+
+    def exec_command(self, command: str) -> tuple[Any, Any, Any]:
+        out = io.BytesIO(self.devices.encode() if command == "ifconfig -l" else b"")
         out.channel = SimpleNamespace(  # type: ignore[attr-defined]
             settimeout=lambda _seconds: None, recv_exit_status=lambda: 0
         )
@@ -331,7 +334,7 @@ class WorkingSsh:
 
 
 @pytest.mark.parametrize("kind", KINDS)
-@pytest.mark.parametrize("known", [None, "device", "key"])
+@pytest.mark.parametrize("known", [None, "resolved", "device"])
 async def test_a_capture_over_working_ssh_never_logs_the_interface(
     kind: str,
     known: str | None,
@@ -339,20 +342,19 @@ async def test_a_capture_over_working_ssh_never_logs_the_interface(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     caplog.set_level(logging.DEBUG)
-    monkeypatch.setattr(PacketCaptureTool2, "_get_client", lambda _self: WorkingSsh())
+    ssh = WorkingSsh(SECRET if known == "device" else "igb0")
+    monkeypatch.setattr(PacketCaptureTool2, "_get_client", lambda _self: ssh)
 
-    async def resolve(_self: Any, params: dict[str, Any]) -> dict[str, Any]:
-        if known == "device":
-            return {"resolved_device": "igb0"}
-        return {"interfaces": {SECRET: {}} if known == "key" else {}}
+    async def resolve(_self: Any, _params: dict[str, Any]) -> dict[str, Any]:
+        return {"resolved_device": "igb0"}
 
-    if known:
+    if known == "resolved":
         monkeypatch.setattr(InterfaceListTool, "execute", resolve)
     result = await PacketCaptureTool2(_client(kind)).start_capture(
         interface=SECRET, filter_expr=SECRET, duration=1
     )
 
-    assert result["status"] == "success"
+    assert result["status"] == ("success" if known else "error")
     assert result["requested_interface"] == SECRET
     assert SECRET not in caplog.text
 
