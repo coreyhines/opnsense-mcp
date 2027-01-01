@@ -202,36 +202,30 @@ class FwRulesTool:
         if self._interface_groups_cache is not None:
             return self._interface_groups_cache
 
-        try:
-            # The group controller has search_item, not searchRule, and keys a
-            # row by `ifname` with `members` as a comma string. The old call
-            # 404'd and was swallowed, so group resolution never ran.
-            response = await self.client._make_request(
-                "POST", GROUP["search"], json={"current": 1, "rowCount": 500}
+        # The group controller has search_item, not searchRule, and keys a
+        # row by `ifname` with `members` as a comma string. The old call
+        # 404'd and was swallowed, so group resolution never ran.
+        response = await self.client._make_request(
+            "POST", GROUP["search"], json={"current": 1, "rowCount": 500}
+        )
+
+        groups = []
+        rows = response.get("rows", []) if isinstance(response, dict) else []
+        for group in rows:
+            groups.append(
+                {
+                    "name": str(group.get("ifname", "")),
+                    "members": [
+                        m.strip()
+                        for m in str(group.get("members", "")).split(",")
+                        if m.strip()
+                    ],
+                    "description": group.get("descr", ""),
+                }
             )
 
-            groups = []
-            rows = response.get("rows", []) if isinstance(response, dict) else []
-            for group in rows:
-                groups.append(
-                    {
-                        "name": str(group.get("ifname", "")),
-                        "members": [
-                            m.strip()
-                            for m in str(group.get("members", "")).split(",")
-                            if m.strip()
-                        ],
-                        "description": group.get("descr", ""),
-                    }
-                )
-
-            self._interface_groups_cache = groups
-
-        except Exception as e:
-            logger.warning("Failed to get interface groups: %s", e)
-            return []
-        else:
-            return groups
+        self._interface_groups_cache = groups
+        return groups
 
     async def _get_interface_aliases(self) -> list[dict[str, Any]]:
         """
@@ -244,30 +238,26 @@ class FwRulesTool:
         if self._interface_aliases_cache is not None:
             return self._interface_aliases_cache
 
-        try:
-            # Try to get interface aliases
-            response = await self.client._make_request(
-                "GET", "/api/interfaces/overview/export"
-            )
+        # Try to get interface aliases
+        response = await self.client._make_request(
+            "GET", "/api/interfaces/overview/export"
+        )
 
-            aliases = []
-            if isinstance(response, dict):
-                for key, value in response.items():
-                    aliases.append(
-                        {
-                            "name": key,
-                            "description": value.get("description", ""),
-                            "device": value.get("device", ""),
-                        }
-                    )
+        aliases = []
+        if isinstance(response, dict):
+            for key, value in response.items():
+                if not isinstance(value, dict):
+                    continue
+                aliases.append(
+                    {
+                        "name": key,
+                        "description": value.get("description", ""),
+                        "device": value.get("device", ""),
+                    }
+                )
 
-            self._interface_aliases_cache = aliases
-
-        except Exception as e:
-            logger.warning("Failed to get interface aliases: %s", e)
-            return []
-        else:
-            return aliases
+        self._interface_aliases_cache = aliases
+        return aliases
 
     async def _resolve_interface_name(self, iface_query: str) -> list[str]:
         """

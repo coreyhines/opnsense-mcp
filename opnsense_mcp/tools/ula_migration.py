@@ -724,9 +724,20 @@ class ApplyUlaTool(_UlaToolBase):
         # what was staged before the reconfigure. Reconfigure cannot change
         # which daemon serves, so that comparison alone would always pass;
         # this compares the fields a reconfigure could actually fail to apply.
-        radvd_rows_after = await self._fetch_radvd_rows()
-        dnsmasq_rows_after = await self._fetch_dnsmasq_range_rows()
-        interface_states_after = await self._fetch_interface_states()
+        try:
+            radvd_rows_after = await self._fetch_radvd_rows()
+            dnsmasq_rows_after = await self._fetch_dnsmasq_range_rows()
+            interface_states_after = await self._fetch_interface_states()
+        except Exception as exc:  # noqa: BLE001
+            logger.exception("Failed to re-read the RA state after the reloads")
+            unread: dict[str, Any] = {
+                "daemons_reconfigured": reconfigured,
+                "verified": False,
+                "re_read_error": str(exc),
+            }
+            if apply_errors:
+                unread["apply_errors"] = apply_errors
+            return unread
         verdicts_after = classify_ra_daemons(
             radvd_rows_after, dnsmasq_rows_after, interface_states_after
         )
@@ -827,6 +838,26 @@ class ApplyUlaTool(_UlaToolBase):
                     if not ra_result.get("verified", True):
                         # The reconfigure returned ok but verification failed
                         remaining = ordered[ordered.index(domain) + 1 :]
+                        if "re_read_error" in ra_result:
+                            accepted = not ra_result.get("apply_errors")
+                            return {
+                                "status": "warning",
+                                "dry_run": False,
+                                "applied": accepted,
+                                "done": done,
+                                "failed": domain,
+                                "remaining": remaining,
+                                "ra_result": ra_result,
+                                "error": (
+                                    "The RA state could not be read after the "
+                                    "reloads: " + ra_result["re_read_error"]
+                                ),
+                                "recovery": (
+                                    "daemons_reconfigured lists the reloads that "
+                                    "ran. Check the RA configuration, then run "
+                                    "the remaining domains."
+                                ),
+                            }
                         return {
                             "status": "warning",
                             "dry_run": False,

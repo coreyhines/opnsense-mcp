@@ -879,3 +879,38 @@ async def test_verified_does_not_claim_the_advertisement_changed() -> None:
     ra_result = result["ra_result"]
     assert ra_result["verified"] is True
     assert "not observable" in ra_result["verified_scope"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_a_failed_re_read_does_not_hide_that_the_reloads_ran(
+    accepted: bool,
+) -> None:
+    """`applied: False` with nothing named would invite a blind retry."""
+    client = _client()
+    reads = 0
+
+    async def fake(method: str, endpoint: str, **kwargs: Any) -> Any:
+        nonlocal reads
+        if "search_entry" in endpoint:
+            reads += 1
+            if reads > 1:
+                raise RuntimeError("read failed")
+            return RA_ROWS_ENABLED
+        if "search_range" in endpoint:
+            return DNSMASQ_RANGE_ROWS_EMPTY
+        if "overview/export" in endpoint:
+            return INTERFACE_STATES
+        return {"status": "ok" if accepted else "failed"}
+
+    client._make_request = AsyncMock(side_effect=fake)
+    result = await ApplyUlaTool(client).execute({"dry_run": False, "domains": ["ra"]})
+
+    assert result["status"] == "warning"
+    assert result["applied"] is accepted
+    assert result["failed"] == "ra"
+    assert result["ra_result"]["verified"] is False
+    assert result["ra_result"]["daemons_reconfigured"] == (
+        ["radvd"] if accepted else []
+    )
+    assert "read failed" in result["ra_result"]["re_read_error"]
