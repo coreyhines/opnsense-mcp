@@ -237,17 +237,21 @@ async def test_another_ca_is_refused(
     assert str(other.bundle) in message
 
 
-async def test_requests_ca_bundle_does_not_replace_ours(
+@pytest.mark.parametrize("variable", ["REQUESTS_CA_BUNDLE", "CURL_CA_BUNDLE"])
+@pytest.mark.parametrize("with_bundle", [True, False])
+async def test_only_our_own_setting_decides_what_is_trusted(
     ca: _CA,
     tmp_path: Path,
     start: Callable[[Path], _Firewall],
     monkeypatch: pytest.MonkeyPatch,
+    variable: str,
+    with_bundle: bool,
 ) -> None:
-    """``requests`` lets that variable win over the value set on a session."""
-    other = _CA(tmp_path, "other-ca")
-    monkeypatch.setenv("REQUESTS_CA_BUNDLE", str(ca.bundle))
+    """``requests`` prefers those variables to ``True`` and to a session value."""
+    extra = {"ca_bundle": str(_CA(tmp_path, "other-ca").bundle)} if with_bundle else {}
+    monkeypatch.setenv(variable, str(ca.bundle))
     firewall = start(ca.issue(LOCALHOST))
-    await _refusal(_client(firewall, ca_bundle=str(other.bundle)), firewall)
+    await _refusal(_client(firewall, **extra), firewall)
 
 
 async def test_a_wrong_host_name_is_refused(
@@ -335,7 +339,8 @@ async def test_a_ca_file_that_disappears_later_is_an_error(
     firewall = start(ca.issue(LOCALHOST))
     client = _client(firewall, ca_bundle=str(ca.bundle))
     ca.bundle.unlink()
-    await _refusal(client, firewall)
+    message = await _refusal(client, firewall)
+    assert f"OPNSENSE_CA_BUNDLE={ca.bundle}" in message
 
 
 @pytest.mark.parametrize("same_host", [True, False])

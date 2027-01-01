@@ -19,7 +19,9 @@ def ca_bundle_problem(path: str) -> str | None:
     """Say why *path* cannot serve as OPNSENSE_CA_BUNDLE, or return None."""
     prefix = f"OPNSENSE_CA_BUNDLE={path} cannot be used"
     if not Path(path).is_file():
-        return f"{prefix}: no such file. It must be a PEM file with the CA certificate."
+        return (
+            f"{prefix}: no file there. It must be a PEM file with the CA certificate."
+        )
     context = ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT)
     try:
         context.load_verify_locations(cafile=path)

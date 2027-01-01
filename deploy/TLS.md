@@ -54,17 +54,21 @@ The server verifies the firewall's certificate on every request. There is no way
 
 - **`OPNSENSE_FIREWALL_HOST`** must be a name that the certificate covers. An IP address fails unless the certificate lists that address.
 - **`OPNSENSE_CA_BUNDLE`** is for a private CA or a self-signed certificate: a PEM file with the CA certificate (or the self-signed certificate itself), mounted into the container. It replaces the public CAs. The server refuses to start when the file is missing, unreadable or holds no certificate.
-- Without a bundle the public CAs from Python's `certifi` package apply. The firewall must send its full certificate chain.
+- Without a bundle the public CAs from Python's `certifi` package apply, not those of the operating system. `REQUESTS_CA_BUNDLE` and `CURL_CA_BUNDLE` have no effect. The firewall must send its full certificate chain.
 - Redirects are not followed, so the key never goes to another address.
 
 ### Upgrading from 1.4.1 or older
 
-Those versions did not verify by default. Before the upgrade, check from the host that runs the server:
+Those versions did not verify by default. Before the upgrade, run this where the server runs, with its environment. It trusts the same CAs as the new version and sends no key:
 
 ```bash
-curl -sS -o /dev/null -w '%{http_code}\n' "https://$OPNSENSE_FIREWALL_HOST/api/core/firmware/status"
+podman exec opnsense-mcp-app python3 -c '
+import os, requests
+url = "https://" + os.environ["OPNSENSE_FIREWALL_HOST"] + "/api/core/firmware/status"
+ca = os.getenv("OPNSENSE_CA_BUNDLE") or requests.certs.where()
+print(requests.get(url, verify=ca, allow_redirects=False, timeout=10).status_code)'
 ```
 
-`401` means the certificate is fine: the request has no key. For a private CA or a self-signed certificate add `--cacert ca.pem`. OPNsense's own self-signed certificate often does not name the host you use. In that case issue one under **System > Trust > Certificates** with the right name and select it under **System > Settings > Administration**.
+`401` means the certificate is fine. An `SSLError` names the problem. OPNsense's own self-signed certificate often does not name the host you use. In that case issue one under **System > Trust > Certificates** with the right name and select it under **System > Settings > Administration**.
 
 `OPNSENSE_SSL_VERIFY` is ignored. A value such as `false` gives one warning at startup; remove the line.

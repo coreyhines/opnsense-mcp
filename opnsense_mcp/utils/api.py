@@ -564,15 +564,16 @@ class OPNsenseClient:
     ) -> requests.Response:
         """Send one request, always verified and never redirected.
 
-        ``verify`` goes with each request because ``requests`` lets
-        REQUESTS_CA_BUNDLE override the value set on a session. Redirects are
-        off because the body of a write, which may hold a key, would go along.
+        ``verify`` is a path on each request because ``requests`` lets
+        REQUESTS_CA_BUNDLE override both ``True`` and the value set on a
+        session. Redirects are off because the body of a write, which may hold
+        a key, would go along.
         """
         try:
             return session.request(
                 method,
                 url,
-                verify=self.ca_bundle or True,
+                verify=self.ca_bundle or requests.certs.where(),
                 allow_redirects=False,
                 **kwargs,
             )
@@ -589,7 +590,10 @@ class OPNsenseClient:
             raise
         except OSError as e:
             # requests raises a bare OSError when a CA file is gone.
-            raise TLSVerificationError(f"Cannot load the CA certificates: {e}") from e
+            problem = self.ca_bundle and ca_bundle_problem(self.ca_bundle)
+            raise TLSVerificationError(
+                problem or f"Cannot load the CA certificates: {e}"
+            ) from e
 
     async def _make_request(
         self,
