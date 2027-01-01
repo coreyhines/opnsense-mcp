@@ -363,6 +363,19 @@ class PacketCaptureTool2:
         - mode: 'raw' (default) streams pcap data; 'text' streams human-readable tcpdump output (-nnevvvi).
         Always resolves logical interface names to OS device names. Returns error if resolution fails.
         """
+        # tcpdump runs as root and takes an option anywhere among its arguments,
+        # so the filter must not be one. Refused here, and `--` below ends the
+        # options for anything this check could miss.
+        if not isinstance(filter_expr or "", str):
+            return {"status": "error", "error": "filter must be text"}
+        filter_expr = (filter_expr or "").strip()
+        if filter_expr.startswith("-"):
+            return {
+                "status": "error",
+                "error": "filter must not start with '-'",
+                "guidance": "Give a BPF expression such as 'tcp port 443'.",
+            }
+
         requested_iface = interface
         resolved_iface, problem = await self._resolve_device(interface)
         if resolved_iface is None:
@@ -371,7 +384,7 @@ class PacketCaptureTool2:
         safe_iface = shlex.quote(resolved_iface)
 
         count_arg = ["-c", str(count)] if count else []
-        filter_arg = [shlex.quote(filter_expr.strip())] if filter_expr.strip() else []
+        filter_arg = ["--", shlex.quote(filter_expr)] if filter_expr else []
 
         def build_cmd(cmd_parts: list[str]) -> str:
             """Join command parts and wrap for /bin/sh -c with proper quoting."""
