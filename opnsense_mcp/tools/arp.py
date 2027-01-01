@@ -7,7 +7,7 @@ from typing import Any
 
 from pydantic import BaseModel
 
-from opnsense_mcp.utils.api import OPNsenseClient
+from opnsense_mcp.utils.api import OPNsenseClient, TLSVerificationError
 from opnsense_mcp.utils.oui_lookup import OUILookup
 
 logger = logging.getLogger(__name__)
@@ -141,6 +141,7 @@ class ARPTool:
                     self.client.search_ndp_table(search_query),
                 )
 
+                failed_lookups: list[str] = []
                 # Only a query the tables cannot answer goes to
                 # resolve_host_info, and only when it is not already an
                 # address or a MAC: that is the "is this hostname on the
@@ -159,9 +160,12 @@ class ARPTool:
                 ):
                     try:
                         host_info = await self.client.resolve_host_info(search_query)
+                    except TLSVerificationError:
+                        raise
                     except Exception:
                         logger.exception("resolve_host_info failed")
-                        host_info = {}
+                        host_info = {"failed_lookups": ["host lookup"]}
+                    failed_lookups = (host_info or {}).get("failed_lookups", [])
 
                     resolved_ip = (host_info or {}).get("ip")
                     resolved_mac = (host_info or {}).get("mac")
@@ -190,6 +194,9 @@ class ARPTool:
                         for e in ndp_raw
                     ],
                     "status": "success",
+                    # Both tables were read, but the name could not be looked
+                    # up everywhere: no match is then not "not on the network".
+                    **({"failed_lookups": failed_lookups} if failed_lookups else {}),
                 }
 
             # If no search query, get full tables

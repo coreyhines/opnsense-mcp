@@ -1,4 +1,3 @@
-import json
 import logging
 import os
 import shlex
@@ -294,97 +293,6 @@ class PacketCaptureTool2:
             "errors": errors,
             "success": len(errors) == 0,
         }
-
-    async def _resolve_interface(self, iface: str) -> str:
-        """
-        Resolve user-friendly interface name (e.g., 'wan', 'wifi', 'vlan 81') to real device name (e.g., 'ax1').
-        Uses all available metadata: name, description, VLAN, addresses, aliases.
-        """
-        try:
-            from opnsense_mcp.utils.api import OPNsenseClient
-
-            load_opnsense_env()
-            host = os.getenv("OPNSENSE_FIREWALL_HOST")
-            api_key = os.getenv("OPNSENSE_API_KEY")
-            api_secret = os.getenv("OPNSENSE_API_SECRET")
-            if host and api_key and api_secret:
-                client = OPNsenseClient(
-                    {
-                        "firewall_host": host,
-                        "api_key": api_key,
-                        "api_secret": api_secret,
-                    }
-                )
-                interfaces = await client.get_interfaces()
-                aliases = []
-                try:
-                    aliases = await client._make_request(
-                        "GET", "/api/interfaces/overview/export"
-                    )
-                except (OSError, ValueError, KeyError) as exc:
-                    logger.debug("Failed to fetch interface aliases: %s", exc)
-                alias_list = []
-                if isinstance(aliases, dict):
-                    for key, value in aliases.items():
-                        alias_list.append(
-                            {
-                                "name": key,
-                                "description": value.get("description", ""),
-                                "device": value.get("device", ""),
-                            }
-                        )
-                iface_lc = iface.lower()
-                for entry in interfaces:
-                    if entry.get("name", "").lower() == iface_lc:
-                        return entry["name"]
-                for entry in alias_list:
-                    if entry.get("name", "").lower() == iface_lc:
-                        return entry["device"] or entry["name"]
-                for entry in interfaces:
-                    if (
-                        iface_lc in (entry.get("description", "") or "").lower()
-                        or iface_lc in entry.get("name", "").lower()
-                    ):
-                        return entry["name"]
-                for entry in alias_list:
-                    if (
-                        iface_lc in (entry.get("description", "") or "").lower()
-                        or iface_lc in (entry.get("device", "") or "").lower()
-                    ):
-                        return entry["device"] or entry["name"]
-                for entry in interfaces:
-                    for addr in entry.get("addresses", []):
-                        if iface_lc in addr.get("address", "").lower():
-                            return entry["name"]
-                return iface
-        except (ImportError, OSError, ValueError, KeyError) as exc:
-            logger.debug(
-                "Live interface resolution failed, falling back to mock data: %s", exc
-            )
-        mock_path = os.path.join(
-            os.path.dirname(__file__), "../../examples/mock_data/interfaces.json"
-        )
-        try:
-            with open(os.path.abspath(mock_path)) as f:
-                data = json.load(f)
-                interfaces = data.get("interfaces", [])
-        except Exception:
-            interfaces = []
-        iface_lc = iface.lower()
-        for entry in interfaces:
-            if entry.get("name", "").lower() == iface_lc:
-                return entry["name"]
-        for entry in interfaces:
-            if (
-                iface_lc in (entry.get("description", "") or "").lower()
-                or iface_lc in entry.get("name", "").lower()
-            ):
-                return entry["name"]
-        for entry in interfaces:
-            for addr in entry.get("addresses", []):
-                if iface_lc in addr.get("address", "").lower():
-                    return entry["name"]
-        return iface
 
     async def start_capture(
         self,

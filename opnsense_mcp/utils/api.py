@@ -1453,6 +1453,7 @@ class OPNsenseClient:
             "dns_reverse_names": [],
             "dns_verified": False,
         }
+        failed: list[str] = []
 
         # Run lookups in parallel so hostname resolution can chain quickly.
         (
@@ -1465,12 +1466,16 @@ class OPNsenseClient:
         ) = await asyncio.gather(
             self.search_arp_table(query_lc),
             self.search_ndp_table(query_lc),
-            self.get_dhcpv4_leases(),
-            self.get_dhcpv6_leases(),
-            self._host_overrides_or_empty(query),
+            self._rows_or_empty("DHCPv4 leases", self.get_dhcpv4_leases(), failed),
+            self._rows_or_empty("DHCPv6 leases", self.get_dhcpv6_leases(), failed),
+            self._rows_or_empty(
+                "DNS host overrides", self.search_host_overrides(query), failed
+            ),
             self.resolve_dns_forward(query) if not is_ip_query else self._empty_list(),
         )
         result["dns_forward_ips"] = dns_forward_ips
+        if failed:
+            result["failed_lookups"] = sorted(failed)
 
         # Step 1: Populate from ARP/NDP results
         if arp_entries:
@@ -1697,14 +1702,20 @@ class OPNsenseClient:
         """
         return await self._search_all_rows(ENDPOINTS["unbound"]["search"], search)
 
-    async def _host_overrides_or_empty(self, search: str) -> list[dict[str, Any]]:
-        """Return host overrides, or [] if the read fails (lookup fallback only)."""
+    async def _rows_or_empty(
+        self, source: str, read: Awaitable[list[dict[str, Any]]], failed: list[str]
+    ) -> list[dict[str, Any]]:
+        """Await *read*; on failure name *source* in *failed* and return [].
+
+        For a lookup that asks several sources, where one may be missing.
+        """
         try:
-            return await self.search_host_overrides(search)
+            return await read
         except TLSVerificationError:
             raise
         except Exception:
-            logger.exception("Failed to search host overrides")
+            logger.exception("Failed to read a source of the host lookup")
+            failed.append(source)
             return []
 
     async def add_host_override(

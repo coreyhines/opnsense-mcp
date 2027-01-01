@@ -105,47 +105,31 @@ class DnsmasqProvider:
 
     async def get_v4_leases(self) -> list[dict[str, Any]]:
         """Return all DHCPv4 leases."""
-        try:
-            response = await self._request("GET", self.LEASE_ENDPOINT)
-            return self._filter_family(self._extract_leases(response), family=4)
-        except Exception:
-            logger.exception("dnsmasq: failed to get DHCPv4 leases")
-            return []
+        response = await self._request("GET", self.LEASE_ENDPOINT)
+        return self._filter_family(self._extract_leases(response), family=4)
 
     async def get_v6_leases(self) -> list[dict[str, Any]]:
         """Return all DHCPv6 leases."""
-        try:
-            response = await self._request("GET", self.LEASE_ENDPOINT)
-            return self._filter_family(self._extract_leases(response), family=6)
-        except Exception:
-            logger.exception("dnsmasq: failed to get DHCPv6 leases")
-            return []
+        response = await self._request("GET", self.LEASE_ENDPOINT)
+        return self._filter_family(self._extract_leases(response), family=6)
 
     async def search_v4_leases(self, query: str) -> list[dict[str, Any]]:
         """Search DHCPv4 leases by hostname, IP, or MAC."""
-        try:
-            response = await self._request(
-                "POST",
-                self.LEASE_ENDPOINT,
-                json={"searchPhrase": query, "current": 1, "rowCount": -1},
-            )
-            return self._filter_family(self._extract_leases(response), family=4)
-        except Exception:
-            logger.exception("dnsmasq: failed to search DHCPv4 leases")
-            return []
+        response = await self._request(
+            "POST",
+            self.LEASE_ENDPOINT,
+            json={"searchPhrase": query, "current": 1, "rowCount": -1},
+        )
+        return self._filter_family(self._extract_leases(response), family=4)
 
     async def search_v6_leases(self, query: str) -> list[dict[str, Any]]:
         """Search DHCPv6 leases by hostname, IP, or MAC."""
-        try:
-            response = await self._request(
-                "POST",
-                self.LEASE_ENDPOINT,
-                json={"searchPhrase": query, "current": 1, "rowCount": -1},
-            )
-            return self._filter_family(self._extract_leases(response), family=6)
-        except Exception:
-            logger.exception("dnsmasq: failed to search DHCPv6 leases")
-            return []
+        response = await self._request(
+            "POST",
+            self.LEASE_ENDPOINT,
+            json={"searchPhrase": query, "current": 1, "rowCount": -1},
+        )
+        return self._filter_family(self._extract_leases(response), family=6)
 
     async def delete_v4_lease(self, ip: str) -> dict[str, Any]:
         """Delete is not documented for OPNsense dnsmasq backend."""

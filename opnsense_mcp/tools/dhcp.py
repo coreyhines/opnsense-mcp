@@ -95,23 +95,39 @@ class DHCPTool:
 
             if search:
                 # Server-side search — avoids fetching full lease table
-                dhcpv4_leases, dhcpv6_leases = await asyncio.gather(
+                answers = await asyncio.gather(
                     self.client.search_dhcpv4_leases(search),
                     self.client.search_dhcpv6_leases(search),
+                    return_exceptions=True,
                 )
             else:
                 # Full table fetch — used when no search filter is given
-                dhcpv4_leases, dhcpv6_leases = await asyncio.gather(
+                answers = await asyncio.gather(
                     self.client.get_dhcpv4_leases(),
                     self.client.get_dhcpv6_leases(),
+                    return_exceptions=True,
                 )
 
-            normalized_v4 = [
-                self._normalize_lease_entry(lease) for lease in dhcpv4_leases
+            normalized_v4, normalized_v6 = (
+                []
+                if isinstance(answer, BaseException)
+                else [self._normalize_lease_entry(lease) for lease in answer]
+                for answer in answers
+            )
+            errors = [
+                f"{family} leases could not be read: {answer}"
+                for family, answer in zip(("DHCPv4", "DHCPv6"), answers, strict=True)
+                if isinstance(answer, BaseException)
             ]
-            normalized_v6 = [
-                self._normalize_lease_entry(lease) for lease in dhcpv6_leases
-            ]
+            if errors:
+                # The family that was read is kept, but no total: it would
+                # count a table nobody has seen.
+                return {
+                    "dhcpv4": normalized_v4,
+                    "dhcpv6": normalized_v6,
+                    "status": "error",
+                    "error": "; ".join(errors),
+                }
 
             return {
                 "dhcpv4": normalized_v4,

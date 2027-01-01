@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import datetime as dt
 import ipaddress
+import json
 import logging
 import re
 import ssl
@@ -97,6 +98,7 @@ class _Firewall:
     def __init__(self, cert: Path) -> None:
         self.requests: list[tuple[str, str | None]] = []
         self.redirect_to: str | None = None
+        self.answers: dict[str, object] = {}
         firewall = self
 
         class Handler(BaseHTTPRequestHandler):
@@ -107,9 +109,11 @@ class _Firewall:
                 self.send_response(307 if firewall.redirect_to else 200)
                 if firewall.redirect_to:
                     self.send_header("Location", firewall.redirect_to)
-                self.send_header("Content-Length", "2")
+                path = self.path.partition("?")[0]
+                body = json.dumps(firewall.answers.get(path, {})).encode()
+                self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
-                self.wfile.write(b"{}")
+                self.wfile.write(body)
 
             do_GET = do_POST = _answer  # noqa: N815 - names the base class calls
 
@@ -121,9 +125,11 @@ class _Firewall:
                 """A refused handshake is what several tests want."""
 
         self.server = Server(("127.0.0.1", 0), Handler)
-        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
-        context.load_cert_chain(cert)
-        self.server.socket = context.wrap_socket(self.server.socket, server_side=True)
+        self.context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        self.context.load_cert_chain(cert)
+        self.server.socket = self.context.wrap_socket(
+            self.server.socket, server_side=True
+        )
         self.port = self.server.server_address[1]
         threading.Thread(target=self.server.serve_forever, daemon=True).start()
 
@@ -388,6 +394,42 @@ async def test_no_tool_reports_success_over_an_unverified_connection(
     system = (await tools["system"].execute({}))["system"]
     assert system["status"] == "error"
     assert "certificate" in system["error"]
+    assert firewall.requests == []
+
+
+LATER_READS = {
+    "interface_list": {},
+    "arp": {},
+    "dhcp": {},
+    "get_logs": {},
+    "fw_rules": {"interface": "servers"},
+}
+
+
+@pytest.mark.parametrize("name", LATER_READS)
+async def test_a_certificate_that_goes_bad_later_is_an_error(
+    name: str, ca: _CA, start: Callable[[Path], _Firewall]
+) -> None:
+    """Backend and log endpoint are known by then, so other code meets it."""
+    firewall = start(ca.issue(LOCALHOST))
+    wan = {"device": "igb0", "identifier": "wan", "description": "WAN"}
+    rule = {"uuid": "u", "interface": "servers", "action": "pass"}
+    firewall.answers = {
+        "/api/interfaces/overview/export": [wan],
+        "/api/diagnostics/interface/get_arp": [],
+        "/api/diagnostics/interface/get_ndp": [],
+        "/api/diagnostics/firewall/log": [],
+        "/api/firewall/filter/searchRule": {"rows": [rule], "total": 1},
+    }
+    client = _client(firewall, ca_bundle=str(ca.bundle))
+    good = await build_tools(client)[name].execute(LATER_READS[name])
+    assert good["status"] == "success"
+
+    firewall.context.load_cert_chain(ca.issue(LOCALHOST, days=-1))
+    firewall.requests.clear()
+    bad = await build_tools(client)[name].execute(LATER_READS[name])
+    assert bad["status"] == "error"
+    assert "expired" in str(bad)
     assert firewall.requests == []
 
 
