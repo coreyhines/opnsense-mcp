@@ -7,6 +7,7 @@ import shlex
 import shutil
 import subprocess  # nosec B404 — subprocess required for local process management
 import time
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -67,6 +68,39 @@ def _filter_problem(value: Any) -> dict[str, Any] | None:
     else:
         return None
     return {"status": "error", "error": error, "guidance": guidance}
+
+
+def _capture_failure(exit_status: int, err: str) -> dict[str, Any] | None:
+    """What a capture that did not run to its end adds to the answer, or None.
+
+    timeout(1) exits 124 when it ended tcpdump after the duration, which is the
+    normal end. tcpdump exits 0 when it reached the packet count.
+    """
+    if exit_status in (0, 124):
+        return None
+    how = (
+        "without an exit status"
+        if exit_status == -1
+        else f"with exit status {exit_status}"
+    )
+    return {
+        "status": "error",
+        "error": f"The capture ended {how}: {err.strip()[-500:]}",
+        "exit_status": exit_status,
+        "guidance": "Output from before the failure is included, if any.",
+    }
+
+
+def _cut_note(truncated: bool, preview_bytes: int) -> dict[str, Any]:
+    """Say whether the output was cut, and how to get more of it."""
+    answer: dict[str, Any] = {"truncated": truncated}
+    if truncated:
+        answer["note"] = (
+            f"Only the first {preview_bytes} bytes of the output are here, so the "
+            f"last packet may be incomplete and later ones are missing. Raise "
+            f"preview_bytes (at most {MAX_PREVIEW_BYTES}) or narrow the filter."
+        )
+    return answer
 
 
 class NoDeviceError(Exception):
@@ -524,9 +558,12 @@ class PacketCaptureTool2:
                 ] + filter_arg
             cmd = " ".join(cmd_parts)
             try:
-                pcap_data, err, _status = self._run_remote(
-                    cmd, wait_seconds, preview_bytes
+                # One byte more than asked for shows whether there was more.
+                pcap_data, err, exit_status = self._run_remote(
+                    cmd, wait_seconds, preview_bytes + 1
                 )
+                truncated = len(pcap_data) > preview_bytes
+                pcap_data = pcap_data[:preview_bytes]
                 return {
                     "status": "success",
                     "mode": "raw",
@@ -536,6 +573,8 @@ class PacketCaptureTool2:
                     "resolved_interface": resolved_iface,
                     "command": cmd,
                     "stderr": err,
+                    **_cut_note(truncated, preview_bytes),
+                    **(_capture_failure(exit_status, err) or {}),
                 }
             except Exception as e:
                 return {
@@ -599,10 +638,11 @@ class PacketCaptureTool2:
                 ] + filter_arg
             cmd = " ".join(cmd_parts)
             try:
-                raw_out, err, _status = self._run_remote(
-                    cmd, wait_seconds, preview_bytes
+                raw_out, err, exit_status = self._run_remote(
+                    cmd, wait_seconds, preview_bytes + 1
                 )
-                text_out = raw_out.decode(errors="replace")
+                truncated = len(raw_out) > preview_bytes
+                text_out = raw_out[:preview_bytes].decode(errors="replace")
                 flows = []
                 for line in text_out.splitlines():
                     if " > " in line:
@@ -616,6 +656,8 @@ class PacketCaptureTool2:
                     "resolved_interface": resolved_iface,
                     "command": cmd,
                     "stderr": err,
+                    **_cut_note(truncated, preview_bytes),
+                    **(_capture_failure(exit_status, err) or {}),
                 }
             except Exception as e:
                 return {
@@ -640,17 +682,27 @@ class PacketCaptureTool2:
 
         A bare ``tcpdump -i`` pattern matches every capture on the firewall,
         including ones this tool did not start. Scope to ``capture_file`` so
-        foreign captures survive. ``pkill`` exit 1 means nothing matched.
+        foreign captures survive. ``pkill`` exit 1 means nothing matched, but
+        sudo exits 1 too when it refuses, with a reason on stderr.
+
+        ``start`` does not write that file: it waits for its capture and
+        returns the packets, so there is normally nothing to stop.
         """
         # Full remote path is unique enough; do not match bare ``tcpdump -i``.
         cmd = f"sudo pkill -f {shlex.quote(self.capture_file)}"
         try:
             _out, err, exit_status = self._run_remote(cmd)
             if exit_status != 0:
+                none_found = exit_status == 1 and not err.strip()
                 return {
                     "status": "error",
                     "stopped": False,
-                    "error": "No tool-owned packet capture was running",
+                    "error": (
+                        f"No process that writes {self.capture_file} was found. A "
+                        "capture by start does not write it and ends by itself."
+                        if none_found
+                        else f"pkill failed with exit {exit_status}: {err.strip()}"
+                    ),
                     "exit_status": exit_status,
                     "command": cmd,
                     "stderr": err,
@@ -679,6 +731,9 @@ class PacketCaptureTool2:
         The caller names the file, never the directory. ``local_path`` went
         straight to ``sftp.get``, so any bearer holder could overwrite any
         file the server could write, including its own code in the image.
+
+        ``start`` never writes the remote file, so the answer gives the file's
+        age and does not present it as the last capture.
         """
         try:
             local_path = str(resolve_capture_path(local_path))
@@ -691,6 +746,20 @@ class PacketCaptureTool2:
                     sftp = client.open_sftp()
                 # The download may take longer, but not without any progress.
                 sftp.get_channel().settimeout(SSH_READ_TIMEOUT)
+                # Before get(), which empties the local file first.
+                try:
+                    found = sftp.stat(self.capture_file)
+                except FileNotFoundError:
+                    return {
+                        "status": "error",
+                        "reason": "no_capture_file",
+                        "error": f"{self.capture_file} does not exist on the firewall",
+                        "guidance": (
+                            "start does not write this file; it returns the packets "
+                            "in its own answer. Use start with mode=raw and a "
+                            "larger preview_bytes to get pcap data."
+                        ),
+                    }
                 sftp.get(self.capture_file, local_path)
                 sftp.close()
             finally:
@@ -699,13 +768,23 @@ class PacketCaptureTool2:
                 "status": "success",
                 "local_file": local_path,
                 "message": f"PCAP file downloaded to {local_path}",
+                "remote_file": self.capture_file,
+                "remote_modified": (
+                    datetime.fromtimestamp(found.st_mtime, tz=UTC).isoformat()
+                    if found.st_mtime
+                    else None
+                ),
+                "note": (
+                    "start does not write the remote file, so this is not the "
+                    "last capture made with start. Check remote_modified."
+                ),
             }
         except Exception as e:
             logger.exception("Failed to fetch pcap file")
             return {
                 "status": "error",
                 "error": str(e),
-                "guidance": "Failed to download PCAP file. Make sure a capture was running and completed successfully first.",
+                "guidance": "Failed to download the PCAP file. Check SSH connectivity and permissions.",
             }
 
     async def execute(self, params: dict[str, Any]) -> dict[str, Any]:
@@ -851,8 +930,17 @@ class PacketCaptureTool2:
             # Run a simple SSH command for debugging
             cmd = "ls /tmp"
             try:
-                raw_out, err, _status = self._run_remote(cmd)
+                raw_out, err, exit_status = self._run_remote(cmd)
                 out = raw_out.decode(errors="replace")
+                if exit_status != 0:
+                    return {
+                        "status": "error",
+                        "error": f"{cmd} failed with exit {exit_status}: {err.strip()}",
+                        "command": cmd,
+                        "exit_status": exit_status,
+                        "stdout": out,
+                        "stderr": err,
+                    }
                 return {
                     "status": "success",
                     "command": cmd,
@@ -869,10 +957,20 @@ class PacketCaptureTool2:
 
         elif action == "test_tcpdump":
             # Test tcpdump availability and basic functionality
-            cmd = "which tcpdump && tcpdump --version | head -1"
+            cmd = "which tcpdump && tcpdump --version"
             try:
-                raw_out, err, _status = self._run_remote(cmd)
+                raw_out, err, exit_status = self._run_remote(cmd)
                 out = raw_out.decode(errors="replace")
+                # `which` exits 1, without output, when there is no tcpdump.
+                if exit_status != 0 and (out.strip() or exit_status != 1):
+                    return {
+                        "status": "error",
+                        "error": (
+                            f"the check failed with exit {exit_status}: {err.strip()}"
+                        ),
+                        "command": cmd,
+                        "exit_status": exit_status,
+                    }
                 if not out.strip():
                     return {
                         "status": "error",

@@ -55,6 +55,29 @@ def _port_filter(name: str, value: Any) -> int | None:
     return port
 
 
+def _search_report(
+    searched: int, window: int | None, matched: int, limit: int | None
+) -> dict[str, Any]:
+    """How much of the log a filtered read covered.
+
+    Without it, no rows reads as "this never happened" when it only means "not
+    in the newest rows". Fewer rows than asked for means the log has no more.
+    """
+    complete = bool(window and window > 0 and searched < window)
+    notes = []
+    if not complete:
+        notes.append(
+            f"Only the newest {searched} log rows were searched. Older rows may "
+            f"match too; a higher limit searches more, up to {FILTER_OVERFETCH_MAX}."
+        )
+    if limit and 0 < limit < matched:
+        notes.append(f"{matched} rows matched; only the newest {limit} are used.")
+    report: dict[str, Any] = {"rows_searched": searched, "search_complete": complete}
+    if notes:
+        report["note"] = " ".join(notes)
+    return report
+
+
 class FirewallLogsTool:
     """Tool for retrieving and analyzing firewall logs."""
 
@@ -80,6 +103,23 @@ class FirewallLogsTool:
         dst_port: int | str | None = None,
         interface: str | None = None,
     ) -> list[dict[str, Any]]:
+        """Retrieve firewall logs; see `search_firewall_logs`."""
+        logs, _report = await self.search_firewall_logs(
+            limit, src_ip, dst_ip, protocol, action, src_port, dst_port, interface
+        )
+        return logs
+
+    async def search_firewall_logs(
+        self: "FirewallLogsTool",
+        limit: int = 50,
+        src_ip: str | None = None,
+        dst_ip: str | None = None,
+        protocol: str | None = None,
+        action: str | None = None,
+        src_port: int | str | None = None,
+        dst_port: int | str | None = None,
+        interface: str | None = None,
+    ) -> tuple[list[dict[str, Any]], dict[str, Any]]:
         """
         Retrieve firewall logs with optional filtering.
 
@@ -99,7 +139,8 @@ class FirewallLogsTool:
 
         Returns:
         -------
-            List of firewall log entries (raw rows).
+            List of firewall log entries (raw rows), and for a filtered read
+            how much of the log was searched.
 
         """
         try:
@@ -160,9 +201,12 @@ class FirewallLogsTool:
             raise FirewallLogsFetchError(str(exc)) from exc
         else:
             matched = [log for log in logs if match(log)]
-            if filters_active and limit and limit > 0:
+            if not filters_active:
+                return matched, {}
+            report = _search_report(len(logs), fetch_limit, len(matched), limit)
+            if limit and limit > 0:
                 matched = matched[:limit]
-            return matched
+            return matched, report
 
     async def _device_for(
         self: "FirewallLogsTool", name: str, logs: list[dict[str, Any]]
@@ -392,7 +436,7 @@ class FirewallLogsTool:
 
             # Get logs
             try:
-                logs = await self.get_firewall_logs(
+                logs, search = await self.search_firewall_logs(
                     limit=limit,
                     src_ip=src_ip,
                     dst_ip=dst_ip,
@@ -438,6 +482,7 @@ class FirewallLogsTool:
                 "analysis": analysis,
                 "status": "success",
                 "total_retrieved": len(logs),
+                **search,
                 "filters_applied": {
                     name: value
                     for name, value in (

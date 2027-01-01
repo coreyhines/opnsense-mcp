@@ -42,6 +42,11 @@ _NOT_TOOLS = frozenset(
         "this_firewall",
         "other_firewall",
         "del_item",
+        # Response fields of get_logs and packet_capture.
+        "rows_searched",
+        "search_complete",
+        "exit_status",
+        "remote_modified",
         # CAKE settings and response keys of the shaper tools.
         "baseline_delta",
         "cake_check",

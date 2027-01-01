@@ -117,10 +117,10 @@ async def test_a_reason_arrives_as_one_argument(remote: LoginShell, text: str) -
             "reason": text,
         }
     )
-    # The stub applies nothing, so the read-back fails and shows the output.
+    # The stub runs no PHP, so nothing was saved and there is nothing to read.
     assert result["status"] == "error"
     assert set(remote.commands) == {FIXED}
-    assert len(remote.commands) == 4
+    assert len(remote.commands) == 3
     assert list(remote.home.glob("opnsense-mcp-setaddr*")) == []
     sent = remote.home / "sent"
     assert sent.read_text().splitlines().count(f"[MCP_REASON={text}]") == 1

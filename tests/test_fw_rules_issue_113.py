@@ -57,7 +57,9 @@ class _SearchRuleClient:
         return self.response
 
     async def _make_request(self, method: str, endpoint: str, **_: Any) -> Any:
-        """Interface group/alias lookups find nothing."""
+        """No interface groups; the overview is a list, as the firewall sends it."""
+        if "overview/export" in endpoint:
+            return [{"identifier": "opt3", "device": "igb3", "description": "LAB"}]
         return {}
 
 

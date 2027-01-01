@@ -31,9 +31,10 @@ Safety, given this runs PHP as root:
   ``sudo -E`` would pass the whole SSH environment into a root interpreter, and
   PHP honours ``PHPRC``, which selects a php.ini, which can set
   ``auto_prepend_file``;
-* success is confirmed by reading the address back off the interface, because
-  `interface_configure()` throws after applying it and the exit code means
-  nothing either way.
+* success needs two things: the script's own line that the configuration was
+  saved, and the address read back off the interface. The exit code is no
+  evidence, because `interface_configure()` throws after applying the address.
+  The address alone is none either: it may have been there before.
 """
 
 from __future__ import annotations
@@ -62,6 +63,11 @@ REMOTE_TEMPLATE = "opnsense-mcp-setaddr.XXXXXXXX"
 # Applying an address reconfigures the interface and can restart services on it.
 WRITE_TIMEOUT = 60
 
+# Lines of their own in the script's output. Without SAVING nothing was written.
+SAVING = "mcp-saving"
+NOT_SAVED = "mcp-not-saved"
+SAVED = "mcp-saved"
+
 # A fixed constant. Values arrive through the environment, so nothing the
 # caller supplies is ever part of the program text.
 PHP_SCRIPT = """<?php
@@ -77,7 +83,14 @@ if (!isset($config["interfaces"][$if])) {
 $config["interfaces"][$if]["enable"] = "1";
 $config["interfaces"][$if][getenv("MCP_FIELD")] = getenv("MCP_ADDR");
 $config["interfaces"][$if][getenv("MCP_BITS_FIELD")] = getenv("MCP_BITS");
-write_config(getenv("MCP_REASON"));
+echo "\\nmcp-saving\\n";
+$saved = write_config(getenv("MCP_REASON"));
+// It answers -1 or false, without an exception, when it could not save.
+if ($saved === -1 || $saved === false) {
+    echo "\\nmcp-not-saved\\n";
+    exit(1);
+}
+echo "\\nmcp-saved\\n";
 interface_configure(false, $if);
 echo "done\\n";
 """
@@ -263,6 +276,8 @@ class SetInterfaceAddressTool:
         bits_field = "subnet" if address.version == 4 else "subnetv6"
         reason = reason or f"mcp: set {interface} to {address}/{bits}"
 
+        target = {"interface": interface, "address": f"{address}/{bits}"}
+        run: dict[str, Any] | None = None
         blob = base64.b64encode(PHP_SCRIPT.encode()).decode()
         remote = ""
         try:
@@ -291,6 +306,30 @@ class SetInterfaceAddressTool:
             )
             run = self._run(f"sudo /usr/bin/env {env} php {shlex.quote(remote)} 2>&1")
 
+            lines = str(run.get("stdout", "")).splitlines()
+            output = (
+                f"{str(run.get('stdout', ''))[:150]}{str(run.get('stderr', ''))[:150]}"
+            )
+            # -1 means that no exit status arrived: the deadline passed or the
+            # connection was lost. The script may still be running.
+            ended = run.get("exit_code") != -1
+            if ended and (SAVING not in lines or NOT_SAVED in lines):
+                return {
+                    "status": "error",
+                    **target,
+                    "error": f"the configuration was not changed. Output: {output}",
+                }
+            if SAVED not in lines:
+                return {
+                    "status": "unknown",
+                    **target,
+                    "error": (
+                        f"no confirmation that the configuration was saved. The "
+                        f"change may have landed or may still be running; check "
+                        f"before retrying. Output: {output}"
+                    ),
+                }
+
             # interface_configure() throws after applying the address, so the
             # exit code is not evidence either way. Read the interface instead.
             device = await self._device_for(interface)
@@ -302,42 +341,46 @@ class SetInterfaceAddressTool:
             if not check.get("success", True):
                 return {
                     "status": "unknown",
-                    "interface": interface,
-                    "address": f"{address}/{bits}",
+                    **target,
                     "error": (
-                        f"the write ran but the address could not be read back: "
-                        f"{str(check.get('stderr', ''))[:200]}. The change may "
-                        f"have landed; check before retrying."
+                        f"the configuration was saved but the address could not "
+                        f"be read back: {str(check.get('stderr', ''))[:200]}. "
+                        f"Check the interface before retrying."
                     ),
                 }
             observed = str(check.get("stdout", "")) + str(check.get("stderr", ""))
             verified = _has_exact_address(observed, address, bits)
         except Exception as exc:  # noqa: BLE001
             logger.exception("Failed to set the interface address")
-            return {"status": "error", "error": str(exc)}
+            if run is None:
+                return {"status": "error", "error": str(exc)}
+            return {
+                "status": "unknown",
+                **target,
+                "error": f"the write was sent but could not be checked: {exc}",
+            }
         finally:
             if remote:
                 self._run(f"rm -f {shlex.quote(remote)}")
 
         if not verified:
             return {
-                "status": "error",
+                # Without an exit status the script may still be applying it.
+                "status": "error" if ended else "unknown",
+                **target,
                 "error": (
-                    f"{address}/{bits} is not on {interface} after the write; the "
-                    f"prefix is checked as well as the address. Observed: "
-                    f"{observed.strip()[:200]!r}. Script output: "
-                    f"{str(run.get('stdout', ''))[:150]}"
-                    f"{str(run.get('stderr', ''))[:150]}"
+                    f"the configuration was saved, but {address}/{bits} is not on "
+                    f"{interface}; the prefix is checked as well as the address. "
+                    f"Observed: {observed.strip()[:200]!r}. Script output: {output}"
                 ),
             }
         return {
             "status": "success",
-            "interface": interface,
-            "address": f"{address}/{bits}",
+            **target,
             "verified": True,
             "note": (
-                "Written to the configuration and applied. Confirmed by reading "
-                "the address back off the interface, not from the exit code."
+                "Saved to the configuration, as the script reported, and the "
+                "address was read back off the interface."
             ),
         }
 

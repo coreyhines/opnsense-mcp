@@ -96,8 +96,18 @@ GROUP_RULES = [
 ]
 
 
+# A list, as the firewall sends it.
+OVERVIEW = [
+    {"identifier": "opt2", "device": "vlan02", "description": "Wired"},
+    {"identifier": "opt3", "device": "vlan03", "description": "VLAN3LAB"},
+    {"identifier": "opt30", "device": "vlan030", "description": "Spare"},
+    {"identifier": "opt12", "device": "vlan012", "description": "VLAN12LAB"},
+    {"identifier": "", "device": "igb7", "description": ""},
+]
+
+
 class _GroupClient:
-    """Answers group/search_item only; every other read is empty."""
+    """Answers group/search_item and the interface overview."""
 
     def __init__(self) -> None:
         self.calls: list[tuple[str, str]] = []
@@ -106,6 +116,8 @@ class _GroupClient:
         self.calls.append((method, endpoint))
         if endpoint == "/api/firewall/group/search_item":
             return GROUP_ROWS
+        if endpoint == "/api/interfaces/overview/export":
+            return OVERVIEW
         return {"rows": [], "total": 0}
 
 
@@ -131,3 +143,69 @@ async def test_interface_group_match_is_exact() -> None:
     filtered = await tool._filter_rules_by_interface(GROUP_RULES, "trustedNets")
 
     assert [rule["id"] for rule in filtered] == ["wired"]
+
+
+@pytest.mark.parametrize("name", ["opt3", "VLAN3LAB", "vlan3lab", "vlan03", " OPT3 "])
+async def test_an_interface_is_found_in_the_overview_list(name: str) -> None:
+    """Only a dict was read, so a description or device selected nothing."""
+    rules = [*GROUP_RULES, {"id": "other", "interface": "opt30"}]
+
+    filtered = await FwRulesTool(_GroupClient())._filter_rules_by_interface(rules, name)
+
+    assert [rule["id"] for rule in filtered] == ["lab3"]
+
+
+async def test_part_of_an_identifier_still_matches() -> None:
+    filtered = await FwRulesTool(_GroupClient())._filter_rules_by_interface(
+        GROUP_RULES, "pt1"
+    )
+    assert [rule["id"] for rule in filtered] == ["lab12"]
+
+
+async def test_a_known_interface_without_rules_is_an_empty_list() -> None:
+    tool = FwRulesTool(_GroupClient())
+    assert await tool._filter_rules_by_interface(GROUP_RULES, "Spare") == []
+
+
+async def test_an_unknown_interface_is_not_an_interface_without_rules() -> None:
+    tool = FwRulesTool(_GroupClient())
+    with pytest.raises(ValueError, match="wna"):
+        await tool._filter_rules_by_interface(GROUP_RULES, "wna")
+
+
+async def test_an_interface_that_only_rules_name_still_works() -> None:
+    """Rules can sit on a pseudo interface that no list shows."""
+    rules = [{"id": "vpn", "interface": "openvpn"}]
+    tool = FwRulesTool(_GroupClient())
+    assert await tool._filter_rules_by_interface(rules, "openvpn") == rules
+
+
+async def test_a_usual_name_that_does_not_exist_is_unknown_too() -> None:
+    tool = FwRulesTool(_GroupClient())
+    with pytest.raises(ValueError, match="opt1"):
+        await tool._filter_rules_by_interface([GROUP_RULES[0]], "opt1")
+
+
+async def test_a_name_in_a_rule_wins_over_part_of_another_name() -> None:
+    rules = [{"id": "exact", "interface": "opt"}, *GROUP_RULES]
+    filtered = await FwRulesTool(_GroupClient())._filter_rules_by_interface(
+        rules, "opt"
+    )
+    assert [rule["id"] for rule in filtered] == ["exact"]
+
+
+async def test_a_blank_name_is_no_filter() -> None:
+    tool = FwRulesTool(_GroupClient())
+    assert await tool._filter_rules_by_interface(GROUP_RULES, "  ") == GROUP_RULES
+
+
+async def test_an_identifier_wins_over_another_interfaces_description(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    other = {"identifier": "opt30", "device": "vlan030", "description": "opt3"}
+    monkeypatch.setitem(globals(), "OVERVIEW", [other, *OVERVIEW])
+    rules = [*GROUP_RULES, {"id": "other", "interface": "opt30"}]
+    filtered = await FwRulesTool(_GroupClient())._filter_rules_by_interface(
+        rules, "opt3"
+    )
+    assert [rule["id"] for rule in filtered] == ["lab3"]

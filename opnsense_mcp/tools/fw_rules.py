@@ -2,12 +2,14 @@
 
 import asyncio
 import logging
+import re
 from typing import Any
 
 from pydantic import BaseModel
 
 from opnsense_mcp.tools.fw_groups import GROUP
 from opnsense_mcp.utils.api import OPNsenseClient
+from opnsense_mcp.utils.interface_overview import overview_entries
 from opnsense_mcp.utils.mock_api import MockOPNsenseClient
 
 logger = logging.getLogger(__name__)
@@ -234,6 +236,9 @@ class FwRulesTool:
         Returns:
             List of interface alias dictionaries.
 
+        Raises:
+            ValueError: If the answer lists no interfaces.
+
         """
         if self._interface_aliases_cache is not None:
             return self._interface_aliases_cache
@@ -243,41 +248,41 @@ class FwRulesTool:
             "GET", "/api/interfaces/overview/export"
         )
 
-        aliases = []
-        if isinstance(response, dict):
-            for key, value in response.items():
-                if not isinstance(value, dict):
-                    continue
-                aliases.append(
-                    {
-                        "name": key,
-                        "description": value.get("description", ""),
-                        "device": value.get("device", ""),
-                    }
-                )
+        # Rules carry the identifier, so an unassigned port has nothing to match.
+        aliases = [
+            {
+                "name": str(entry["identifier"]),
+                "description": str(entry.get("description") or ""),
+                "device": str(entry.get("device") or ""),
+            }
+            for entry in overview_entries(response)
+            if entry.get("identifier")
+        ]
 
         self._interface_aliases_cache = aliases
         return aliases
 
-    async def _resolve_interface_name(self, iface_query: str) -> list[str]:
+    async def _resolve_interface_name(
+        self, iface_query: str, *, partial: bool = True
+    ) -> list[str]:
         """
         Resolve interface name to list of actual interface names.
 
-        Handles partial matches, aliases, and interface groups.
+        An exact identifier, description, device or group name wins. Only
+        without one, and when ``partial`` allows it, does part of an identifier
+        match: "opt3" must not select the rules of "opt30".
 
         Args:
             iface_query: Interface name query string.
+            partial: Whether part of an identifier may match.
 
         Returns:
-            List of resolved interface names.
+            List of resolved interface names; empty for an unknown name.
 
         """
-        if not iface_query:
+        wanted = iface_query.strip().lower()
+        if not wanted:
             return []
-
-        # Exact match first
-        if iface_query in ["lan", "wan", "opt1", "opt2", "loopback", "any"]:
-            return [iface_query]
 
         resolved = []
 
@@ -290,18 +295,18 @@ class FwRulesTool:
         # Exact, not substring: on the live firewall "trustedNets" is a
         # substring of "unTrustedNets". A group's own rules belong to it too.
         for group in groups:
-            if group["name"] and iface_query.lower() == group["name"].lower():
+            if group["name"] and wanted == group["name"].lower():
                 resolved.append(group["name"])
                 resolved.extend(group["members"])
 
-        for alias in aliases:
-            if iface_query.lower() in alias["name"].lower():
-                resolved.append(alias["name"])
-
-        # If nothing found, return the original query
-        if not resolved:
-            resolved = [iface_query]
-
+        # In this order: a description can be another interface's identifier.
+        for field in ("device", "name", "description"):
+            exact = [a["name"] for a in aliases if a[field].strip().lower() == wanted]
+            if exact:
+                resolved.extend(exact)
+                break
+        if not resolved and partial:
+            resolved = [a["name"] for a in aliases if wanted in a["name"].lower()]
         return resolved
 
     async def _get_rules(self) -> tuple[list[dict[str, Any]], int, str | None]:
@@ -341,29 +346,43 @@ class FwRulesTool:
         Returns:
             List of filtered rule dictionaries.
 
+        Raises:
+            ValueError: If nothing on the firewall has that name. An empty list
+                would say that the interface has no rules.
+
         """
-        if not interface_query:
+        wanted = interface_query.strip().lower()
+        if not wanted:
             return rules
 
-        # Resolve interface query to actual interface names
-        resolved_interfaces = await self._resolve_interface_name(interface_query)
+        def on(names: set[str]) -> list[dict[str, Any]]:
+            return [
+                rule
+                for rule in rules
+                if names
+                & {
+                    name.strip().lower()
+                    for name in str(rule.get("interface", "")).split(",")
+                }
+            ]
 
-        resolved_tokens = {
-            interface.strip().lower()
-            for interface in resolved_interfaces
-            if interface.strip()
-        }
-        filtered_rules = []
-        for rule in rules:
-            rule_interfaces = {
-                interface.strip().lower()
-                for interface in str(rule.get("interface", "")).split(",")
-                if interface.strip()
-            }
-            if rule_interfaces & resolved_tokens:
-                filtered_rules.append(rule)
+        named = on({wanted})
+        # These are never a group, so their own rules need no lookup.
+        if named and wanted in {"lan", "wan", "opt1", "opt2", "loopback", "any"}:
+            return named
 
-        return filtered_rules
+        # A name that a rule carries is exact, listed or not.
+        # "opt1" is a whole identifier too, never a part of "opt12".
+        whole = bool(named) or re.fullmatch(r"opt\d+", wanted) is not None
+        resolved = await self._resolve_interface_name(
+            interface_query, partial=not whole
+        )
+        if not resolved and not named:
+            raise ValueError(
+                f"{interface_query!r} is not the name of an interface, an "
+                "interface group or an interface in any rule"
+            )
+        return on({wanted} | {name.strip().lower() for name in resolved} - {""})
 
     async def _filter_rules_by_action(
         self, rules: list[dict[str, Any]], action: str

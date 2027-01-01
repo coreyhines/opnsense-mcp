@@ -127,7 +127,7 @@ system action="diagnose_mcp"
 **Use Case**: Understanding current security posture, troubleshooting connectivity issues, auditing rules.
 
 **Parameters**:
-- `interface` (optional): Filter by interface (supports partial matching)
+- `interface` (optional): Filter by interface: an identifier, description, device or interface group, else part of an identifier. An unknown name is an error
 - `action` (optional): Filter by action (pass, block, reject)
 - `enabled` (optional): Filter by enabled status (true/false)
 - `protocol` (optional): Filter by protocol (tcp, udp, icmp, etc.)
@@ -228,7 +228,7 @@ get_logs src_ip="192.168.1.100"
 get_logs dst_port="22" protocol="tcp"
 ```
 
-**What it returns**: Firewall log entries with timestamps, source/destination, actions, and protocols.
+**What it returns**: Firewall log entries with timestamps, source/destination, actions, and protocols. A filtered read searches only the newest rows (10 times `limit`, from 200 to 2000): `rows_searched` gives the number, and `search_complete` is false when older rows may match too.
 
 ---
 
@@ -308,7 +308,9 @@ packet_capture interface="lan" filter="port 80 or port 443" duration=30
 packet_capture filter="host 192.168.1.100" count=100
 ```
 
-**What it returns**: Real-time packet analysis with source/destination information, protocols, and traffic patterns.
+**What it returns**: The captured packets as text, or as pcap bytes in hex with `mode="raw"`. `truncated` is true when the output was cut at `preview_bytes`. A tcpdump that fails gives `status: error` with its `exit_status`, and with the packets from before the failure.
+
+`start` waits for its capture and returns the packets itself. It does not write `/tmp/mcp_capture.pcap` on the firewall, the file that `fetch` downloads and `stop` looks for. `fetch` gives the age of the file it found in `remote_modified`.
 
 ---
 

@@ -13,7 +13,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from opnsense_mcp.tools.bgp import BgpStatusTool, RmBgpNeighborTool, SetBgpGlobalTool
-from opnsense_mcp.tools.interface_address import SetInterfaceAddressTool
+from opnsense_mcp.tools.interface_address import (
+    SAVED,
+    SAVING,
+    SetInterfaceAddressTool,
+)
 from opnsense_mcp.tools.ipv6_stack import RmLoopbackTool
 from opnsense_mcp.utils.api import OPNsenseClient
 
@@ -51,6 +55,9 @@ def _client(responses: dict[str, Any] | None = None) -> OPNsenseClient:
 
     client._make_request = AsyncMock(side_effect=fake)
     return client
+
+
+WRITTEN = f"{SAVING}\n\n{SAVED}\ndone"
 
 
 def _addr_tool(ssh_results: list[dict[str, Any]]) -> SetInterfaceAddressTool:
@@ -93,8 +100,8 @@ async def test_a_longer_address_does_not_satisfy_a_shorter_one() -> None:
     tool = _addr_tool(
         _staged(
             {
-                "stdout": "",
-                "stderr": "PHP Fatal error",
+                "stdout": f"{SAVING}\n\n{SAVED}\nPHP Fatal error",
+                "stderr": "",
                 "exit_code": 255,
                 "success": False,
             },
@@ -120,7 +127,7 @@ async def test_the_prefix_is_verified_not_just_the_address() -> None:
     """Asked for /32, got a /24: previously reported success with the /32."""
     tool = _addr_tool(
         _staged(
-            {"stdout": "done", "stderr": "", "exit_code": 0, "success": True},
+            {"stdout": WRITTEN, "stderr": "", "exit_code": 0, "success": True},
             {
                 "stdout": "\tinet 172.16.99.2/24",
                 "stderr": "",
@@ -143,7 +150,7 @@ async def test_the_prefix_is_verified_not_just_the_address() -> None:
 async def test_an_exact_match_with_the_right_prefix_still_succeeds() -> None:
     tool = _addr_tool(
         _staged(
-            {"stdout": "done", "stderr": "", "exit_code": 0, "success": True},
+            {"stdout": WRITTEN, "stderr": "", "exit_code": 0, "success": True},
             {
                 "stdout": "\tinet 172.16.99.2/32",
                 "stderr": "",
@@ -172,7 +179,7 @@ async def test_a_failed_verification_command_is_not_reported_as_absent() -> None
     """
     tool = _addr_tool(
         _staged(
-            {"stdout": "done", "stderr": "", "exit_code": 0, "success": True},
+            {"stdout": WRITTEN, "stderr": "", "exit_code": 0, "success": True},
             {
                 "stdout": "",
                 "stderr": "SSH connection dropped",

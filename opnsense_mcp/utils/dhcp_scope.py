@@ -13,6 +13,7 @@ from opnsense_mcp.utils.dhcp_subnet_dns import (
     interface_matches,
     normalize_cidr,
 )
+from opnsense_mcp.utils.interface_overview import overview_entries
 
 logger = logging.getLogger(__name__)
 
@@ -20,30 +21,28 @@ logger = logging.getLogger(__name__)
 async def load_interface_overview(
     make_request: Any,
 ) -> dict[str, dict[str, Any]]:
-    """Load interface overview export keyed by interface identifier."""
+    """Load interface overview export keyed by interface identifier.
+
+    Raises:
+        ValueError: If it cannot be read, or lists no interfaces. An empty
+            result would make every interface look unknown.
+
+    """
     merged: dict[str, dict[str, Any]] = {}
     try:
         response = await make_request("GET", "/api/interfaces/overview/export")
-    except Exception:
+    except Exception as exc:
         logger.exception("Failed to fetch interface overview export")
-        return merged
+        msg = f"The interface list could not be read: {exc}"
+        raise ValueError(msg) from exc
 
-    if isinstance(response, list):
-        for entry in response:
-            if not isinstance(entry, dict):
-                continue
-            key = (
-                entry.get("identifier")
-                or entry.get("device")
-                or entry.get("name")
-                or ""
-            )
-            if key:
-                merged[str(key)] = entry
-    elif isinstance(response, dict):
-        for key, value in response.items():
-            if isinstance(value, dict):
-                merged[str(key)] = value
+    try:
+        entries = overview_entries(response)
+    except ValueError as exc:
+        msg = f"The interface list could not be read: {exc}"
+        raise ValueError(msg) from exc
+    for entry in entries:
+        merged[str(entry.get("identifier") or entry["device"])] = entry
     return merged
 
 
@@ -151,7 +150,7 @@ async def resolve_scope_from_selectors(
         msg = "Provide subnet (CIDR) and/or interface"
         raise ValueError(msg)
 
-    overview = await load_interface_overview(make_request)
+    overview = await load_interface_overview(make_request) if interface else {}
     resolved_interface = (
         resolve_interface_key(interface, overview) if interface else None
     )

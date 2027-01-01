@@ -76,8 +76,9 @@ def wrap_script(script: str) -> str:
     """Make sh read all of the script before it runs any of it.
 
     The script arrives on the same standard input that its commands would
-    read, so they get /dev/null. A script cut off before its end is a syntax
-    error and runs nothing.
+    read, so they get /dev/null. A script cut off before its closing brace is
+    a syntax error and runs nothing. Cut off after the brace, it is complete and
+    can run, with the spent standard input in place of /dev/null.
     """
     return f"{{\n{script}\n}} </dev/null\n"
 

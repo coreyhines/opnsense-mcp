@@ -40,6 +40,9 @@ VLAN_UUID = "vlan-1111"
 GW_UUID = "gw-2222"
 ROUTE_UUID = "rt-3333"
 
+# A firewall always has interfaces, so "the device is gone" needs a real list.
+OTHER_INTERFACES = [{"device": "ax1", "identifier": "wan"}]
+
 VLAN_ROWS = {
     "rows": [
         {
@@ -217,7 +220,7 @@ async def test_rm_vlan_refuses_when_only_the_assignment_model_lists_it() -> None
                 "total": 2,
             },
             "search_item": VLAN_ROWS,
-            "overview/export": [],
+            "overview/export": OTHER_INTERFACES,
         },
     )
 
@@ -240,7 +243,7 @@ async def test_rm_vlan_refuses_on_a_truncated_assignment_listing() -> None:
                 "total": 9000,
             },
             "search_item": VLAN_ROWS,
-            "overview/export": [],
+            "overview/export": OTHER_INTERFACES,
         },
     )
 
@@ -256,7 +259,7 @@ async def test_rm_vlan_stages_without_apply_by_default() -> None:
     client = _client()
     calls = _stub(
         client,
-        {"search_item": VLAN_ROWS, "overview/export": []},
+        {"search_item": VLAN_ROWS, "overview/export": OTHER_INTERFACES},
     )
 
     result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID})
@@ -275,7 +278,7 @@ async def test_rm_vlan_apply_posts_reconfigure() -> None:
         client,
         {
             "search_item": VLAN_ROWS,
-            "overview/export": [],
+            "overview/export": OTHER_INTERFACES,
             "reconfigure": APPLY_OK,
         },
     )
@@ -292,7 +295,7 @@ async def test_rm_vlan_apply_posts_reconfigure() -> None:
 async def test_rm_vlan_reports_unverified_when_device_still_in_overview() -> None:
     """Reconfigure ok is not 'device gone' — overview still listing it fails verify."""
     client = _client()
-    # First overview (guard): empty so delete proceeds. After apply, still listed.
+    # First overview (guard): without the device, so delete proceeds. After apply, still listed.
     overview_calls = {"n": 0}
 
     async def fake(method: str, endpoint: str, **kwargs: Any) -> Any:
@@ -301,7 +304,7 @@ async def test_rm_vlan_reports_unverified_when_device_still_in_overview() -> Non
         if "overview/export" in endpoint:
             overview_calls["n"] += 1
             if overview_calls["n"] == 1:
-                return []
+                return OTHER_INTERFACES
             return [{"device": "ax0_vlan2", "identifier": "opt2"}]
         if "reconfigure" in endpoint:
             return APPLY_OK
@@ -315,6 +318,66 @@ async def test_rm_vlan_reports_unverified_when_device_still_in_overview() -> Non
     assert result["applied"] is False
     assert result["verified"] is False
     assert "verify_error" in result
+
+
+UNREAD = [[], {}, None, {"rows": []}, {"error": {"message": "x"}}, "<html>"]
+
+
+@pytest.mark.parametrize(
+    "answers",
+    [
+        {"vlan_settings/search_item": {"rows": [{"uuid": VLAN_UUID, "tag": "2"}]}},
+        {"assignment/search_item": {}},
+        {"assignment/search_item": {"rows": None}},
+        {"assignment/search_item": {"rows": [{"uuid": "opt2"}]}},
+    ],
+)
+async def test_rm_vlan_refuses_when_the_assignment_cannot_be_checked(
+    answers: dict[str, Any],
+) -> None:
+    client = _client()
+    rest = {"search_item": VLAN_ROWS, "overview/export": OTHER_INTERFACES}
+    calls = _stub(client, answers | rest)
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID})
+
+    assert result["status"] == "error"
+    assert not [c for c in calls if "del_item" in c["endpoint"]]
+
+
+@pytest.mark.parametrize("unread", UNREAD)
+async def test_rm_vlan_refuses_when_the_overview_is_no_list(unread: Any) -> None:
+    """The second check did not run, so it cannot have passed."""
+    client = _client()
+    calls = _stub(client, {"search_item": VLAN_ROWS, "overview/export": unread})
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
+
+    assert result["status"] == "error"
+    assert not [c for c in calls if "del_item" in c["endpoint"]]
+
+
+@pytest.mark.parametrize("unread", UNREAD)
+async def test_rm_vlan_does_not_verify_against_an_unread_overview(unread: Any) -> None:
+    """An answer without interfaces does not show that the device is gone."""
+    client = _client()
+    overviews = [OTHER_INTERFACES, unread]
+
+    async def fake(_method: str, endpoint: str, **_: Any) -> Any:
+        if "search_item" in endpoint:
+            return VLAN_ROWS
+        if "overview/export" in endpoint:
+            return overviews.pop(0)
+        return APPLY_OK if "reconfigure" in endpoint else {"result": "deleted"}
+
+    client._make_request = AsyncMock(side_effect=fake)
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
+
+    assert overviews == []
+    assert result["deleted"] is True
+    assert result["applied"] is False
+    assert result["verified"] is False
 
 
 @pytest.mark.asyncio
