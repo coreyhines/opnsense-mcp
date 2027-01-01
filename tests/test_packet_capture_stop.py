@@ -10,7 +10,6 @@ from opnsense_mcp.tools.packet_capture import PacketCaptureTool2
 class _FakeChannel:
     def __init__(self, exit_status: int) -> None:
         self._exit_status = exit_status
-        self.status_event = MagicMock()
 
     def recv_exit_status(self) -> int:
         return self._exit_status

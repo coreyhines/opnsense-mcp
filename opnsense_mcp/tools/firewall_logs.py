@@ -441,7 +441,7 @@ class FirewallLogsTool:
                 "filters_applied": {
                     name: value
                     for name, value in (
-                        ("limit", limit),
+                        ("limit", limit or None),
                         ("src_ip", src_ip),
                         ("dst_ip", dst_ip),
                         ("protocol", protocol),

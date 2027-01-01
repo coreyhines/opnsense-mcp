@@ -118,6 +118,8 @@ async def test_filters_applied_names_only_what_was_applied() -> None:
     tool = GetLogsTool(client=_tool().client)
     result = await tool.execute({"limit": 5, "dst_port": 443.0, "src_ip": ""})
     assert result["filters_applied"] == {"limit": 5, "dst_port": 443}
+    assert all(int(row["dstport"]) == 443 for row in result["logs"])
+    assert (await tool.execute({"limit": 0}))["filters_applied"] == {}
     result = await tool.execute({"interface": "wan", "src_port": "53"})
     assert result["filters_applied"] == {
         "limit": 50,

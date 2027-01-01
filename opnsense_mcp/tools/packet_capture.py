@@ -1,17 +1,24 @@
+from __future__ import annotations
+
 import logging
 import os
 import shlex
 import shutil
 import subprocess  # nosec B404 — subprocess required for local process management
+import threading
 import time
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
-
-import paramiko
+from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.interface_list import InterfaceListTool
 from opnsense_mcp.utils.env import load_opnsense_env
 from opnsense_mcp.utils.ssh_client import OPNsenseSSHClient
+
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+    import paramiko
 
 logger = logging.getLogger(__name__)
 
@@ -32,6 +39,37 @@ ACTIONS = (
 # its own timeout; without this one, a session that stalls after connecting
 # would block the whole server.
 SSH_READ_TIMEOUT = 15
+
+
+READ_SIZE = 65536
+
+
+@contextmanager
+def _deadline(client: paramiko.SSHClient, seconds: float) -> Iterator[None]:
+    """Close the connection when the block takes longer than ``seconds``.
+
+    Most paramiko waits, such as the one for a command's exit status, ignore
+    the channel timeout. Closing the connection ends every one of them.
+    """
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        client.close()
+
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except Exception as exc:
+        if expired.is_set():
+            raise TimeoutError(f"no answer over SSH within {seconds} seconds") from exc
+        raise
+    finally:
+        timer.cancel()
+    if expired.is_set():
+        raise TimeoutError(f"no answer over SSH within {seconds} seconds")
 
 
 class NoDeviceError(Exception):
@@ -327,18 +365,18 @@ class PacketCaptureTool2:
     ) -> tuple[bytes, str, int]:
         """Run one command; return its output, error text and exit status.
 
-        recv_exit_status() waits forever whatever the channel timeout is, so
-        the wait for the exit is bounded here.
+        Output past ``limit`` is read and dropped: left unread, it would fill
+        the SSH window and keep the command from ending.
         """
         client = self._get_client()
         try:
-            _stdin, stdout, stderr = client.exec_command(command, timeout=seconds)  # nosec B601 — callers quote every value
-            if not stdout.channel.status_event.wait(seconds):
-                raise TimeoutError(f"no answer over SSH within {seconds} seconds")
-            exit_status = stdout.channel.recv_exit_status()
-            out = stdout.read(limit)
-            err = stderr.read().decode(errors="replace")
-            return out, err, exit_status
+            with _deadline(client, seconds):
+                _stdin, stdout, stderr = client.exec_command(command, timeout=seconds)  # nosec B601 — callers quote every value
+                out = b""
+                while chunk := stdout.read(READ_SIZE):
+                    out = (out + chunk)[:limit]
+                err = stderr.read().decode(errors="replace")
+                return out, err, stdout.channel.recv_exit_status()
         finally:
             client.close()
 
@@ -669,7 +707,9 @@ class PacketCaptureTool2:
         try:
             client = self._get_client()
             try:
-                sftp = client.open_sftp()
+                with _deadline(client, SSH_READ_TIMEOUT):
+                    sftp = client.open_sftp()
+                # The download may take longer, but not without any progress.
                 sftp.get_channel().settimeout(SSH_READ_TIMEOUT)
                 sftp.get(self.capture_file, local_path)
                 sftp.close()

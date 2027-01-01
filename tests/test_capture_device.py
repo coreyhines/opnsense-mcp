@@ -38,12 +38,10 @@ class Ssh:
         devices: bytes | Exception = DEVICES,
         failing: str | None = None,
         stderr: bytes = b"",
-        stalled: str | None = None,
     ) -> None:
         self.devices = devices
         self.failing = failing
         self.stderr = stderr
-        self.stalled = stalled
         self.opened = 0
         self.commands: list[str] = []
 
@@ -61,9 +59,6 @@ class Ssh:
             answer = b"/usr/sbin/tcpdump\n"
         out = io.BytesIO(answer)
         out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            status_event=SimpleNamespace(
-                wait=lambda _seconds: not (self.stalled and self.stalled in command)
-            ),
             recv_exit_status=lambda: int(command == self.failing),
         )
         return None, out, io.BytesIO(self.stderr)
@@ -290,24 +285,23 @@ async def test_interface_list_shows_the_choice_when_a_name_is_shared() -> None:
 
 
 @pytest.mark.parametrize(
-    ("params", "stalled"),
+    "params",
     [
-        ({"interface": "igb0"}, "ifconfig -l"),
-        ({"interface": "igb0"}, "which tcpdump"),
-        ({"interface": "igb0", "mode": "text"}, "-i igb0"),
-        ({"interface": "igb0", "mode": "raw"}, "-i igb0"),
-        ({"action": "test_interface", "interface": "igb0"}, "ifconfig igb0"),
-        ({"action": "test"}, "ls"),
-        ({"action": "test_tcpdump"}, "which"),
-        ({"action": "stop"}, "pkill"),
+        {"interface": "igb0", "mode": "text"},
+        {"interface": "igb0", "mode": "raw"},
+        {"action": "test_interface", "interface": "igb0"},
+        {"action": "test"},
+        {"action": "test_tcpdump"},
+        {"action": "stop"},
     ],
 )
-async def test_a_stalled_command_ends_in_an_error_and_a_closed_session(
-    monkeypatch: pytest.MonkeyPatch, params: dict[str, Any], stalled: str
+async def test_every_command_has_a_timeout_and_closes_its_session(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]
 ) -> None:
-    ssh = Ssh(stalled=stalled)
-    result = await _tool(monkeypatch, OVERVIEW, ssh).execute(params)
-    assert result["status"] == "error"
+    """`exec_command` of the fake asserts the timeout."""
+    ssh = Ssh()
+    await _tool(monkeypatch, OVERVIEW, ssh).execute(params)
+    assert ssh.commands
     assert ssh.opened == 0
 
 

@@ -325,7 +325,6 @@ class WorkingSsh:
     def exec_command(self, command: str, **_kwargs: Any) -> tuple[Any, Any, Any]:
         out = io.BytesIO(self.devices.encode() if command == "ifconfig -l" else b"")
         out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            status_event=SimpleNamespace(wait=lambda _seconds: True),
             recv_exit_status=lambda: 0,
         )
         return None, out, io.BytesIO(b"")
