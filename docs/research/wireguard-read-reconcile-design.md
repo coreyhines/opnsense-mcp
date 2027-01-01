@@ -77,8 +77,8 @@ do not, and a mis-cased one returns 403 rather than 404. Pick one spelling and
 keep it; do not add fallback logic between spellings.
 
 `getServerInfo` is GET-only and answers a POST with `{"status": "failed"}` at
-HTTP 200. It is listed here because WG-3 needs it for address allocation; WG-1
-does not call it.
+HTTP 200. No tool calls it: its IPv6 proposal can be the subnet-router anycast
+address, so `provision_peer` (#44) works out free addresses from the client list.
 
 ## Read rules
 

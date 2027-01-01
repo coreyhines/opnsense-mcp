@@ -423,10 +423,11 @@ async def test_no_wireguard_tool_ever_asks_the_firewall_for_a_key() -> None:
     test rather than as a comment, because the endpoints exist and adding a
     "convenience" call to one is the obvious wrong turn.
     """
-    source = pathlib.Path("opnsense_mcp/tools/wireguard_write.py").read_text()
+    for module in ("wireguard", "wireguard_write", "wireguard_provision"):
+        source = pathlib.Path(f"opnsense_mcp/tools/{module}.py").read_text()
 
-    assert "keyPair" not in source
-    assert "/psk" not in source
+        assert "keyPair" not in source
+        assert "/psk" not in source
 
 
 @pytest.mark.asyncio

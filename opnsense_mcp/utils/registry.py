@@ -147,6 +147,7 @@ from opnsense_mcp.tools.wireguard import (
     ListWgPeersTool,
     ReconcileWgTool,
 )
+from opnsense_mcp.tools.wireguard_provision import ProvisionWgPeerTool
 from opnsense_mcp.tools.wireguard_write import (
     CreateWgPeerTool,
     DeleteWgPeerTool,
@@ -245,6 +246,7 @@ TOOL_CLASSES: tuple[type, ...] = (
     ReconcileWgTool,
     CreateWgPeerTool,
     DeleteWgPeerTool,
+    ProvisionWgPeerTool,
     SetWgInstanceTool,
     SetWgPeerTool,
     ToggleWgTool,

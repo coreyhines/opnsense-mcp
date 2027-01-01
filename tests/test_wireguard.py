@@ -1399,6 +1399,7 @@ def test_the_wireguard_group_exposes_every_tool() -> None:
         "set_peer": "set_wg_peer",
         "create_peer": "create_wg_peer",
         "delete_peer": "delete_wg_peer",
+        "provision_peer": "provision_wg_peer",
         "toggle": "toggle_wg",
     }
 
@@ -1411,6 +1412,7 @@ def test_no_wireguard_member_declares_a_field_named_action() -> None:
         ListWgPeersTool,
         ReconcileWgTool,
     )
+    from opnsense_mcp.tools.wireguard_provision import ProvisionWgPeerTool
     from opnsense_mcp.tools.wireguard_write import (
         CreateWgPeerTool,
         DeleteWgPeerTool,
@@ -1427,6 +1429,7 @@ def test_no_wireguard_member_declares_a_field_named_action() -> None:
         SetWgPeerTool,
         CreateWgPeerTool,
         DeleteWgPeerTool,
+        ProvisionWgPeerTool,
         ToggleWgTool,
     ):
         assert "action" not in tool.input_schema["properties"]
@@ -1445,5 +1448,6 @@ def test_every_wireguard_tool_is_registered() -> None:
         "set_wg_peer",
         "create_wg_peer",
         "delete_wg_peer",
+        "provision_wg_peer",
         "toggle_wg",
     } <= names
