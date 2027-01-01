@@ -146,7 +146,7 @@ async def test_the_root_php_call_does_not_inherit_the_environment() -> None:
     commands: list[str] = []
 
     class _Ssh:
-        def execute_command(self, command: str) -> dict[str, Any]:
+        def execute_command(self, command: str, _seconds: float) -> dict[str, Any]:
             commands.append(command)
             return {
                 "stdout": "/tmp/x.aB3",

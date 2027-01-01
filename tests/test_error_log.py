@@ -37,6 +37,7 @@ from opnsense_mcp.utils.safe_log import (
     shown_endpoint,
     shown_id,
 )
+from tests.fake_ssh import FakeSsh
 
 if TYPE_CHECKING:
     from collections.abc import Iterator
@@ -316,21 +317,15 @@ async def test_moving_a_host_override_never_logs_the_record(
     assert SECRET not in caplog.text
 
 
-class WorkingSsh:
+class WorkingSsh(FakeSsh):
     """An SSH session on which every command succeeds."""
 
     def __init__(self, devices: str = "") -> None:
+        super().__init__()
         self.devices = devices
 
-    def exec_command(self, command: str, **_kwargs: Any) -> tuple[Any, Any, Any]:
-        out = io.BytesIO(self.devices.encode() if command == "ifconfig -l" else b"")
-        out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            recv_exit_status=lambda: 0,
-        )
-        return None, out, io.BytesIO(b"")
-
-    def close(self) -> None:
-        """Nothing to close."""
+    def answer(self, script: str) -> tuple[bytes, bytes, int]:
+        return self.devices.encode() if script == "ifconfig -l" else b"", b"", 0
 
 
 @pytest.mark.parametrize("kind", KINDS)

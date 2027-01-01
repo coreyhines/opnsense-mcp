@@ -7,8 +7,6 @@ registry also built the tool without a client, so the list was never read.
 
 from __future__ import annotations
 
-import io
-from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -17,6 +15,7 @@ import pytest
 from opnsense_mcp.tools.interface_list import InterfaceListTool
 from opnsense_mcp.utils.api import RequestError
 from opnsense_mcp.utils.registry import build_tools
+from tests.fake_ssh import FakeSsh
 
 if TYPE_CHECKING:
     from opnsense_mcp.tools.packet_capture import PacketCaptureTool2
@@ -30,8 +29,8 @@ DEVICES = b"igb0 igb1 igb2 lo0 pflog0\n"
 SITE_NAMES = ["wan", "lan", "wifi", "guest", "lab", "mgmt"]
 
 
-class Ssh:
-    """Records every command; only `ifconfig -l` and `which` have output."""
+class Ssh(FakeSsh):
+    """Only `ifconfig -l` and `which` have output."""
 
     def __init__(
         self,
@@ -39,32 +38,20 @@ class Ssh:
         failing: str | None = None,
         stderr: bytes = b"",
     ) -> None:
+        super().__init__()
         self.devices = devices
         self.failing = failing
         self.stderr = stderr
-        self.opened = 0
-        self.commands: list[str] = []
 
-    def exec_command(
-        self, command: str, timeout: float | None = None
-    ) -> tuple[Any, Any, Any]:
-        assert timeout, command
-        self.commands.append(command)
-        answer: bytes = b""
-        if command == "ifconfig -l":
+    def answer(self, script: str) -> tuple[bytes, bytes, int]:
+        output = b""
+        if script == "ifconfig -l":
             if isinstance(self.devices, Exception):
                 raise self.devices
-            answer = self.devices
-        elif command.startswith("which"):
-            answer = b"/usr/sbin/tcpdump\n"
-        out = io.BytesIO(answer)
-        out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            recv_exit_status=lambda: int(command == self.failing),
-        )
-        return None, out, io.BytesIO(self.stderr)
-
-    def close(self) -> None:
-        self.opened -= 1
+            output = self.devices
+        elif script.startswith("which"):
+            output = b"/usr/sbin/tcpdump\n"
+        return output, self.stderr, int(script == self.failing)
 
     @property
     def captures(self) -> list[str]:
@@ -318,3 +305,40 @@ async def test_an_unknown_action_never_reaches_ssh(
     result = await tool.execute({"action": action, "interface": "igb0"})
     assert result["status"] == "error"
     connect.assert_not_called()
+
+
+NAN, INF = float("nan"), float("inf")
+
+
+@pytest.mark.parametrize(
+    "params",
+    [
+        *({"duration": bad} for bad in (NAN, INF, -INF, True, "5", [], None)),
+        *({"count": bad} for bad in (NAN, INF, True, "5", 2.5, [])),
+        *(
+            {"preview_bytes": bad}
+            for bad in (NAN, INF, True, "5", 2.5, -1, 10_000_001, [])
+        ),
+    ],
+)
+async def test_a_number_that_is_none_is_refused_before_any_connection(
+    monkeypatch: pytest.MonkeyPatch, params: dict[str, Any]
+) -> None:
+    ssh = Ssh()
+    result = await _tool(monkeypatch, OVERVIEW, ssh).execute(
+        {"interface": "igb0", **params}
+    )
+    assert result["status"] == "error"
+    assert ssh.opened == 0
+    assert ssh.commands == []
+
+
+async def test_whole_floats_and_a_null_preview_are_fine(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    ssh = Ssh()
+    result = await _tool(monkeypatch, OVERVIEW, ssh).execute(
+        {"interface": "igb0", "count": 5.0, "duration": 1.5, "preview_bytes": None}
+    )
+    assert result["status"] == "success"
+    assert ssh.captures == ["sudo timeout 1.5 tcpdump -nnevvv -i igb0 -c 5"]

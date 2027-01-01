@@ -288,7 +288,7 @@ pf_statistics
 **Parameters**:
 - `action` (optional): start, stop, fetch, or diagnose (default: "start")
 - `interface` (optional): Interface to capture on (default: "wan"): an exact device name, an identifier or a description, in that order. An unknown or shared name is an error
-- `filter` (optional): BPF filter expression for packet filtering; it must not start with `-`
+- `filter` (optional): BPF filter expression for packet filtering, on one line; it must not start with `-`
 - `duration` (optional): Duration in seconds (default: 30)
 - `count` (optional): Packet count limit
 - `stream` (optional): Stream packet data to chat (default: true)

@@ -59,9 +59,11 @@ jobs:
     container:
       image: docker.io/library/python:3.12-bookworm
     steps:
-      - name: Install git
-        # Needed for the inline Checkout step (see deploy/ci/forgejo-git-checkout.md).
-        run: apt-get update && apt-get install -y --no-install-recommends git
+      - name: Install git and tcsh
+        # git: the inline Checkout step (see deploy/ci/forgejo-git-checkout.md).
+        # tcsh: root's login shell on OPNsense; tests/test_login_shell.py skips
+        # its csh cases without it.
+        run: apt-get update && apt-get install -y --no-install-recommends git tcsh
       - name: Checkout
         # Inline git: actions/checkout@v6 is copied into /var/run/act inside the
         # job container; /var/run -> /run makes Podman CopyToContainer fail with

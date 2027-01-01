@@ -6,7 +6,7 @@ most of its waits ignore the channel timeout, which a fake cannot show.
 
 from __future__ import annotations
 
-import socket
+import contextlib
 import threading
 import time
 from typing import TYPE_CHECKING, Any
@@ -16,6 +16,8 @@ import pytest
 
 from opnsense_mcp.tools import packet_capture
 from opnsense_mcp.tools.packet_capture import PacketCaptureTool2
+from opnsense_mcp.utils.ssh_client import OPNsenseSSHClient
+from tests import login_shell
 
 if TYPE_CHECKING:
     from collections.abc import Callable, Iterator
@@ -53,39 +55,58 @@ class Firewall(paramiko.ServerInterface):
         return True
 
     def _answer(self, channel: paramiko.Channel) -> None:
-        if self.stall == "output":
+        if self.stall in {"input", "output"}:
             self.released.wait(20)
-        channel.sendall(b"x" * BIG if self.stall == "big" else b"igb0\n")
-        if self.stall == "exit":
-            self.released.wait(20)
-        channel.send_exit_status(0)
-        channel.close()
+        else:
+            while channel.recv(65536):
+                """Read the whole script first, as the real shell does."""
+        # The client has closed the connection by the time a stall is released.
+        with contextlib.suppress(OSError, EOFError):
+            channel.sendall(b"x" * BIG if self.stall == "big" else b"igb0\n")
+            if self.stall == "exit":
+                self.released.wait(20)
+            channel.send_exit_status(0)
+            channel.close()
 
 
 @pytest.fixture
 def connect(monkeypatch: pytest.MonkeyPatch) -> Iterator[Callable[[str], Any]]:
-    servers: list[tuple[Firewall, paramiko.Transport]] = []
+    servers: list[Firewall] = []
 
     def start(stall: str) -> PacketCaptureTool2:
-        ours, theirs = socket.socketpair()
-        transport = paramiko.Transport(theirs)
-        transport.add_server_key(paramiko.RSAKey.generate(2048))
         firewall = Firewall(stall)
-        transport.start_server(event=threading.Event(), server=firewall)
-        servers.append((firewall, transport))
-        link = paramiko.Transport(ours)
-        link.start_client(timeout=10)
-        link.auth_none("nobody")
-        client = paramiko.SSHClient()
-        client._transport = link  # type: ignore[attr-defined]
+        servers.append(firewall)
+        client = login_shell.connect(firewall)
         tool = PacketCaptureTool2()
         monkeypatch.setattr(tool, "_get_client", lambda: client)
         return tool
 
     yield start
-    for firewall, transport in servers:
+    for firewall in servers:
         firewall.released.set()
-        transport.close()
+
+
+def test_a_script_that_nobody_reads_ends_at_the_deadline(
+    connect: Callable[[str], Any],
+) -> None:
+    began = time.monotonic()
+    with pytest.raises(TimeoutError):
+        connect("input")._run_remote("#" * BIG, 0.5)
+    assert time.monotonic() - began < 5
+
+
+def test_the_shared_helper_has_a_deadline_too(
+    connect: Callable[[str], Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """flush_dns and set_interface_address use it."""
+    client = connect("output")._get_client()
+    ssh = OPNsenseSSHClient(ssh_host="192.0.2.1", ssh_user="nobody")
+    monkeypatch.setattr(ssh, "get_ssh_client", lambda: client)
+    began = time.monotonic()
+    result = ssh.execute_command("true", 0.5)
+    assert result["success"] is False
+    assert "0.5 seconds" in result["stderr"]
+    assert time.monotonic() - began < 5
 
 
 @pytest.mark.parametrize("stall", ["open", "exec", "output", "exit"])

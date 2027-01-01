@@ -1,23 +1,26 @@
 from __future__ import annotations
 
 import logging
+import math
 import os
 import shlex
 import shutil
 import subprocess  # nosec B404 — subprocess required for local process management
-import threading
 import time
-from contextlib import contextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from opnsense_mcp.tools.interface_list import InterfaceListTool
 from opnsense_mcp.utils.env import load_opnsense_env
-from opnsense_mcp.utils.ssh_client import OPNsenseSSHClient
+from opnsense_mcp.utils.ssh_client import (
+    SSH_READ_TIMEOUT,
+    OPNsenseSSHClient,
+    has_control_characters,
+    run_script,
+    ssh_deadline,
+)
 
 if TYPE_CHECKING:
-    from collections.abc import Iterator
-
     import paramiko
 
 logger = logging.getLogger(__name__)
@@ -35,41 +38,37 @@ ACTIONS = (
     "diagnose",
 )
 
-# Seconds to wait for a remote command that answers at once. The connection has
-# its own timeout; without this one, a session that stalls after connecting
-# would block the whole server.
-SSH_READ_TIMEOUT = 15
+MAX_PREVIEW_BYTES = 10_000_000
 
 
-READ_SIZE = 65536
+def _is_number(value: Any) -> bool:
+    """A finite number. NaN passes every comparison, and True counts as 1."""
+    return (
+        isinstance(value, int | float)
+        and not isinstance(value, bool)
+        and math.isfinite(value)
+    )
 
 
-@contextmanager
-def _deadline(client: paramiko.SSHClient, seconds: float) -> Iterator[None]:
-    """Close the connection when the block takes longer than ``seconds``.
+def _filter_problem(value: Any) -> dict[str, Any] | None:
+    """Why a capture filter is refused, as a tool answer, or None.
 
-    Most paramiko waits, such as the one for a command's exit status, ignore
-    the channel timeout. Closing the connection ends every one of them.
+    tcpdump runs as root and takes an option anywhere among its arguments, so
+    the filter must not be one. The ``--`` before it ends the options for
+    anything this check could miss.
     """
-    expired = threading.Event()
-
-    def expire() -> None:
-        expired.set()
-        client.close()
-
-    timer = threading.Timer(seconds, expire)
-    timer.daemon = True
-    timer.start()
-    try:
-        yield
-    except Exception as exc:
-        if expired.is_set():
-            raise TimeoutError(f"no answer over SSH within {seconds} seconds") from exc
-        raise
-    finally:
-        timer.cancel()
-    if expired.is_set():
-        raise TimeoutError(f"no answer over SSH within {seconds} seconds")
+    guidance = "Give a BPF expression on one line, such as 'tcp port 443'."
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        error = "filter must be text"
+    elif value.strip().startswith("-"):
+        error = "filter must not start with '-'"
+    elif has_control_characters(value.strip()):
+        error = "filter must not hold a line break, tab or other control character"
+    else:
+        return None
+    return {"status": "error", "error": error, "guidance": guidance}
 
 
 class NoDeviceError(Exception):
@@ -363,20 +362,10 @@ class PacketCaptureTool2:
         seconds: float = SSH_READ_TIMEOUT,
         limit: int | None = None,
     ) -> tuple[bytes, str, int]:
-        """Run one command; return its output, error text and exit status.
-
-        Output past ``limit`` is read and dropped: left unread, it would fill
-        the SSH window and keep the command from ending.
-        """
+        """Run one command; return its output, error text and exit status."""
         client = self._get_client()
         try:
-            with _deadline(client, seconds):
-                _stdin, stdout, stderr = client.exec_command(command, timeout=seconds)  # nosec B601 — callers quote every value
-                out = b""
-                while chunk := stdout.read(READ_SIZE):
-                    out = (out + chunk)[:limit]
-                err = stderr.read().decode(errors="replace")
-                return out, err, stdout.channel.recv_exit_status()
+            return run_script(client, command, seconds, limit)
         finally:
             client.close()
 
@@ -462,18 +451,10 @@ class PacketCaptureTool2:
         - mode: 'raw' (default) streams pcap data; 'text' streams human-readable tcpdump output (-nnevvvi).
         Always resolves logical interface names to OS device names. Returns error if resolution fails.
         """
-        # tcpdump runs as root and takes an option anywhere among its arguments,
-        # so the filter must not be one. Refused here, and `--` below ends the
-        # options for anything this check could miss.
-        if not isinstance(filter_expr or "", str):
-            return {"status": "error", "error": "filter must be text"}
+        problem = _filter_problem(filter_expr)
+        if problem:
+            return problem
         filter_expr = (filter_expr or "").strip()
-        if filter_expr.startswith("-"):
-            return {
-                "status": "error",
-                "error": "filter must not start with '-'",
-                "guidance": "Give a BPF expression such as 'tcp port 443'.",
-            }
 
         requested_iface = interface
         try:
@@ -485,11 +466,6 @@ class PacketCaptureTool2:
 
         count_arg = ["-c", str(count)] if count else []
         filter_arg = ["--", shlex.quote(filter_expr)] if filter_expr else []
-
-        def build_cmd(cmd_parts: list[str]) -> str:
-            """Join command parts and wrap for /bin/sh -c with proper quoting."""
-            inner = " ".join(p for p in cmd_parts if p)
-            return f"/bin/sh -c {shlex.quote(inner)}"
 
         # tcpdump stops after `duration`, or after 5 seconds without one.
         wait_seconds = max((duration or 5) + 10, 15)
@@ -542,7 +518,7 @@ class PacketCaptureTool2:
                     "-w",
                     "-",
                 ] + filter_arg
-            cmd = build_cmd(cmd_parts)
+            cmd = " ".join(cmd_parts)
             try:
                 pcap_data, err, _status = self._run_remote(
                     cmd, wait_seconds, preview_bytes
@@ -617,7 +593,7 @@ class PacketCaptureTool2:
                     "-i",
                     safe_iface,
                 ] + filter_arg
-            cmd = build_cmd(cmd_parts)
+            cmd = " ".join(cmd_parts)
             try:
                 raw_out, err, _status = self._run_remote(
                     cmd, wait_seconds, preview_bytes
@@ -707,7 +683,7 @@ class PacketCaptureTool2:
         try:
             client = self._get_client()
             try:
-                with _deadline(client, SSH_READ_TIMEOUT):
+                with ssh_deadline(client, SSH_READ_TIMEOUT):
                     sftp = client.open_sftp()
                 # The download may take longer, but not without any progress.
                 sftp.get_channel().settimeout(SSH_READ_TIMEOUT)
@@ -750,6 +726,7 @@ class PacketCaptureTool2:
             interface = params.get("interface", "wan")
             duration = params.get("duration", 30)
             count = params.get("count")
+            preview_bytes = params.get("preview_bytes")
             mode = params.get(
                 "mode", "text"
             )  # Default to text mode for better user experience
@@ -760,7 +737,7 @@ class PacketCaptureTool2:
             logger.debug("Packet capture duration type=%s", type(duration))
 
             # Validate duration
-            if duration <= 0 or duration > 3600:
+            if not _is_number(duration) or duration <= 0 or duration > 3600:
                 logger.debug("Duration validation failed")
                 return {
                     "status": "error",
@@ -769,12 +746,34 @@ class PacketCaptureTool2:
                 }
 
             # Validate count if provided
-            if count is not None and (count <= 0 or count > 10000):
+            if count is not None and (
+                not _is_number(count)
+                or count != int(count)
+                or count <= 0
+                or count > 10000
+            ):
                 return {
                     "status": "error",
                     "error": f"Invalid count: {count}. Must be between 1 and 10000 packets.",
                     "guidance": "Try a count between 50-1000 packets for best results.",
                 }
+
+            if preview_bytes is None:
+                preview_bytes = 1000
+            if (
+                not _is_number(preview_bytes)
+                or preview_bytes != int(preview_bytes)
+                or not 0 <= preview_bytes <= MAX_PREVIEW_BYTES
+            ):
+                return {
+                    "status": "error",
+                    "error": f"Invalid preview_bytes: {preview_bytes}. Must be a "
+                    f"whole number from 0 to {MAX_PREVIEW_BYTES}.",
+                }
+
+            problem = _filter_problem(params.get("filter"))
+            if problem:
+                return problem
 
             # Validate mode
             if mode not in ["raw", "text"]:
@@ -838,9 +837,9 @@ class PacketCaptureTool2:
                 interface,
                 params.get("filter", ""),
                 duration,
-                count,
+                None if count is None else int(count),
                 stream,
-                params.get("preview_bytes", 1000),
+                int(preview_bytes),
                 mode,
             )
 

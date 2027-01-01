@@ -1,10 +1,15 @@
 """Common SSH client utility for OPNsense tools."""
 
+from __future__ import annotations
+
 import logging
 import os
 import socket
+import threading
+import unicodedata
+from contextlib import contextmanager
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import paramiko
 from paramiko.config import SSHConfig
@@ -14,7 +19,121 @@ from opnsense_mcp.utils.paramiko_ssh import apply_paramiko_host_key_policy
 
 logger = logging.getLogger(__name__)
 
+if TYPE_CHECKING:
+    from collections.abc import Iterator
+
+# The only command line this server ever sends. sshd hands it to the account's
+# login shell, which is csh for root on OPNsense, and there POSIX quoting does
+# not hold: `!` and a line break keep their meaning inside single quotes. The
+# script goes to standard input instead, where only /bin/sh reads it.
+REMOTE_COMMAND = "/bin/sh -s"
+
+# Seconds to wait for a remote command that answers at once. The connection has
+# its own timeout; without this one, a session that stalls after connecting
+# would block the whole server.
+SSH_READ_TIMEOUT = 15
+
+READ_SIZE = 65536
+STDERR_LIMIT = 1_000_000
+
 _VALID_ADDRESS_FAMILIES = {"inet", "inet6", "any"}
+
+
+def has_control_characters(text: str) -> bool:
+    """Whether text holds a line break, NUL, tab or another control character."""
+    return any(unicodedata.category(c) in {"Cc", "Cs", "Zl", "Zp"} for c in text)
+
+
+@contextmanager
+def ssh_deadline(client: paramiko.SSHClient, seconds: float) -> Iterator[None]:
+    """Close the connection when the block takes longer than ``seconds``.
+
+    Most paramiko waits, such as the one for a command's exit status, ignore
+    the channel timeout. Closing the connection ends every one of them.
+    """
+    expired = threading.Event()
+
+    def expire() -> None:
+        expired.set()
+        client.close()
+
+    timer = threading.Timer(seconds, expire)
+    timer.daemon = True
+    timer.start()
+    try:
+        yield
+    except Exception as exc:
+        if expired.is_set():
+            raise TimeoutError(f"no answer over SSH within {seconds} seconds") from exc
+        raise
+    finally:
+        timer.cancel()
+    if expired.is_set():
+        raise TimeoutError(f"no answer over SSH within {seconds} seconds")
+
+
+def wrap_script(script: str) -> str:
+    """Make sh read all of the script before it runs any of it.
+
+    The script arrives on the same standard input that its commands would
+    read, so they get /dev/null. A script cut off on the way is a syntax error
+    and runs nothing.
+    """
+    return f"{{\n{script}\n}} </dev/null\n"
+
+
+def _read_all(stream: Any, limit: int | None) -> bytes:
+    """Read a stream to its end and keep the first ``limit`` bytes.
+
+    What is past the limit must be read too: left alone, it would fill the SSH
+    window and keep the command from ending.
+    """
+    kept = bytearray()
+    while chunk := stream.read(READ_SIZE):
+        kept += chunk if limit is None else chunk[: max(limit - len(kept), 0)]
+    return bytes(kept)
+
+
+def run_script(
+    client: paramiko.SSHClient,
+    script: str,
+    seconds: float = SSH_READ_TIMEOUT,
+    limit: int | None = None,
+) -> tuple[bytes, str, int]:
+    """Run a /bin/sh script; return its output, error text and exit status.
+
+    Every remote command of this server goes through here. Values inside the
+    script still need shlex.quote.
+
+    Raises:
+        ValueError: If the script cannot be sent as text.
+        TimeoutError: If it has not ended after ``seconds``.
+
+    """
+    if "\0" in script:
+        raise ValueError("a script cannot hold a NUL character")
+    data = wrap_script(script).encode()
+    errors: list[bytes] = []
+
+    with ssh_deadline(client, seconds):
+        _stdin, stdout, stderr = client.exec_command(REMOTE_COMMAND, timeout=seconds)  # nosec B601 — fixed text
+        channel = stdout.channel
+        channel.sendall(data)
+        channel.shutdown_write()
+
+        def read_errors() -> None:
+            try:
+                errors.append(_read_all(stderr, STDERR_LIMIT))
+            except OSError as exc:
+                logger.warning("Failed to read the remote error text: %s", exc)
+
+        # Both streams share one SSH window, so neither may wait for the other.
+        reader = threading.Thread(target=read_errors, daemon=True)
+        reader.start()
+        out = _read_all(stdout, limit)
+        reader.join()
+        status = channel.recv_exit_status()
+    return out, b"".join(errors).decode(errors="replace"), status
 
 
 def known_hosts_names(host: str, port: int) -> list[str]:
@@ -197,23 +316,31 @@ class OPNsenseSSHClient:
         apply_paramiko_host_key_policy(
             client, alternates=known_hosts_names(self.ssh_host, self.ssh_port)
         )
-        client.connect(
-            hostname=resolved_ip,
-            username=self.ssh_user,
-            key_filename=self.ssh_key,
-            port=self.ssh_port,
-            timeout=self.connect_timeout,
-            banner_timeout=self.connect_timeout,
-            auth_timeout=self.connect_timeout,
-        )
+        try:
+            client.connect(
+                hostname=resolved_ip,
+                username=self.ssh_user,
+                key_filename=self.ssh_key,
+                port=self.ssh_port,
+                timeout=self.connect_timeout,
+                banner_timeout=self.connect_timeout,
+                auth_timeout=self.connect_timeout,
+            )
+        except BaseException:
+            # The caller never gets this client, so nobody else can close it.
+            client.close()
+            raise
         return client
 
-    def execute_command(self, command: str) -> dict[str, Any]:
+    def execute_command(
+        self, command: str, seconds: float = SSH_READ_TIMEOUT
+    ) -> dict[str, Any]:
         """
-        Execute a command via SSH.
+        Execute a /bin/sh script via SSH.
 
         Args:
-            command: Command to execute.
+            command: Script to execute, with its values quoted by shlex.quote.
+            seconds: How long the script may take.
 
         Returns:
             Dictionary with command results.
@@ -221,16 +348,11 @@ class OPNsenseSSHClient:
         ssh = None
         try:
             ssh = self.get_ssh_client()
-            stdin, stdout, stderr = ssh.exec_command(command)  # nosec B601 — general-purpose SSH executor, callers responsible for sanitization
-            exit_code = stdout.channel.recv_exit_status()
-
-            stdout_output = stdout.read().decode().strip()
-            stderr_output = stderr.read().decode().strip()
-
+            out, err, exit_code = run_script(ssh, command, seconds)
             return {
                 "exit_code": exit_code,
-                "stdout": stdout_output,
-                "stderr": stderr_output,
+                "stdout": out.decode(errors="replace").strip(),
+                "stderr": err.strip(),
                 "success": exit_code == 0,
             }
 

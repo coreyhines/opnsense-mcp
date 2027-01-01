@@ -6,40 +6,29 @@ marking the end of options, and tcpdump runs as root on the firewall.
 
 from __future__ import annotations
 
-import io
 import shlex
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from opnsense_mcp.tools.packet_capture import PacketCaptureTool2
+from tests.fake_ssh import FakeSsh
 
 
-class Ssh:
+class Ssh(FakeSsh):
     """Every command succeeds; `igb0` is the only device."""
 
-    def __init__(self) -> None:
-        self.commands: list[str] = []
-
-    def exec_command(self, command: str, **_kwargs: Any) -> tuple[Any, Any, Any]:
-        self.commands.append(command)
-        out = io.BytesIO(b"igb0\n")
-        out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            recv_exit_status=lambda: 0,
-        )
-        return None, out, io.BytesIO(b"")
-
-    def close(self) -> None:
-        """Nothing to close."""
+    def answer(self, script: str) -> tuple[bytes, bytes, int]:
+        del script
+        return b"igb0\n", b"", 0
 
     @property
     def captures(self) -> list[list[str]]:
-        """The argv of each tcpdump, as the remote shells would split it."""
+        """The argv of each tcpdump, as /bin/sh would split it."""
         return [
-            shlex.split(shlex.split(command)[2])
+            shlex.split(command)
             for command in self.commands
-            if command.startswith("/bin/sh -c") and "tcpdump" in command
+            if command.startswith("sudo") and "tcpdump" in command
         ]
 
 
