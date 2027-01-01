@@ -216,20 +216,24 @@ def _endpoint(value: str, port: str) -> str:
 
 def _client_networks(value: str) -> list[str]:
     """*value* as a list of networks for the client's AllowedIPs."""
+    entries = split_list(value)
     try:
-        return [
-            str(ipaddress.ip_network(entry, strict=False))
-            for entry in split_list(value)
-        ]
-    except ValueError as exc:
+        # A scope id survives the parser and WireGuard rejects the line. A value
+        # of only commas would otherwise read as "not given", a full tunnel.
+        if "%" in value or bool(value) != bool(entries):
+            raise ValueError(value)
+        return [str(ipaddress.ip_network(entry, strict=False)) for entry in entries]
+    except ValueError:
         raise ProvisionError(
             "allowed_ips must be a comma-joined list of networks"
-        ) from exc
+        ) from None
 
 
 def _client_dns(value: str) -> list[str]:
     """*value* as a list of resolvers or search domains for the client."""
     entries = split_list(value)
+    if value and not entries:
+        raise ProvisionError("peer_dns holds no address")
     for entry in entries:
         try:
             ipaddress.ip_address(entry)
@@ -250,7 +254,10 @@ def client_side(
     """The client's own settings: the caller's value, else the instance's."""
 
     def chosen(field: str) -> str:
-        value = str(params.get(field) or instance.get(field) or "").strip()
+        value = (
+            str(params.get(field) or "").strip()
+            or str(instance.get(field) or "").strip()
+        )
         # One line break in a value is a new directive in the client's config,
         # and `PostUp` runs as root there.
         if not value.isprintable():
@@ -541,6 +548,7 @@ class ProvisionWgPeerTool(_WgWriteBase):
         timed out may still have been carried out.
         """
         saved_uuid = ""
+        refused = False
         failure: dict[str, Any] = {}
         try:
             saved = await self._post(
@@ -549,9 +557,15 @@ class ProvisionWgPeerTool(_WgWriteBase):
             saved_uuid = str(saved.get("uuid") or "")
         except WgWriteError as exc:
             failure = _write_error(exc)
+            refused = bool(exc.validations)
         except Exception as exc:  # noqa: BLE001
+            # The transport's wording for a body that says `result: failed`.
+            # Anything else, a timeout above all, leaves the outcome open.
+            refused = str(exc).startswith("API error:")
             logger.error("Failed to create WireGuard client: %s", redact_keys(exc))
             failure = {"status": "error", "error": redact_keys(exc)}
+        if refused:
+            return "", failure | {"created": False}
 
         try:
             clients = await self._clients()
@@ -572,7 +586,7 @@ class ProvisionWgPeerTool(_WgWriteBase):
                 c
                 for c in clients
                 if (saved_uuid and c.get("uuid") == saved_uuid)
-                or (not saved_uuid and all(c.get(f) == record[f] for f in sent))
+                or (not saved_uuid and not _differing(c, record, sent))
             ),
             None,
         )
@@ -580,7 +594,12 @@ class ProvisionWgPeerTool(_WgWriteBase):
             if stored is None:
                 return "", failure | {"created": False}
             uuid = str(stored.get("uuid") or "")
-            return uuid, _left_behind(uuid, record, failure["error"])
+            return uuid, _left_behind(
+                uuid,
+                record,
+                f"{failure['error']}. A client with exactly the values sent is "
+                f"listed all the same, so the add most likely went through",
+            )
         if stored is None:
             return saved_uuid, _left_behind(
                 saved_uuid,
@@ -590,12 +609,7 @@ class ProvisionWgPeerTool(_WgWriteBase):
             )
 
         uuid = str(stored.get("uuid") or saved_uuid)
-        wrong = [
-            field
-            for field in ("name", "pubkey", "enabled", "tunneladdress", "servers")
-            if sorted(split_list(stored.get(field)))
-            != sorted(split_list(record[field]))
-        ]
+        wrong = _differing(stored, record, (*sent, "enabled"))
         if wrong:
             return uuid, _left_behind(
                 uuid, record, f"stored differently than sent: {', '.join(wrong)}"
@@ -660,6 +674,17 @@ class ProvisionWgPeerTool(_WgWriteBase):
             "verified": False,
             "verify_error": f"applied, but {device} does not list the client yet",
         }
+
+
+def _differing(
+    stored: dict[str, Any], record: dict[str, str], fields: tuple[str, ...]
+) -> list[str]:
+    """The fields that differ, with list fields compared in any order."""
+    return [
+        field
+        for field in fields
+        if sorted(split_list(stored.get(field))) != sorted(split_list(record[field]))
+    ]
 
 
 def _undo(uuid: str) -> str:

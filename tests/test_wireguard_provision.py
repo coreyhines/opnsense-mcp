@@ -562,6 +562,9 @@ async def test_a_name_already_on_the_instance_is_refused() -> None:
         {"endpoint": "a b"},
         {"endpoint": "vpn.example.com\nPostUp = reboot"},
         {"allowed_ips": "everything"},
+        {"allowed_ips": "fe80::1%eth0/128"},
+        {"allowed_ips": " , "},
+        {"peer_dns": ","},
         {"peer_dns": "9.9.9.9\nPostUp = reboot"},
         {"peer_dns": "fe80::1%en0\nPostUp = reboot"},
         {"peer_dns": "fe80::1%$(reboot)"},
@@ -677,6 +680,30 @@ async def test_an_address_taken_meanwhile_is_not_applied() -> None:
     assert result["created"] is True
     assert "new-uuid" in result["undo"]
     assert firewall.sent(WG_RECONFIGURE) == []
+
+
+async def test_a_timed_out_add_is_found_whatever_order_its_addresses_come_in() -> None:
+    firewall = Firewall()
+    firewall.add_answer = RequestError("Request timed out")
+    firewall.after_add = lambda fw: fw.clients[-1].update(
+        tunneladdress="fd0b:cafe:f::3/128,192.168.10.10/32"
+    )
+
+    result = await _provision(firewall)
+
+    assert result["created"] is True
+    assert result["uuid"] == "new-uuid"
+
+
+async def test_a_refused_add_never_points_at_an_identical_peer() -> None:
+    """Another writer won the race with the very same values."""
+    firewall = Firewall()
+    firewall.add_answer = {"result": "failed"}
+
+    result = await _provision(firewall)
+
+    assert result["created"] is False
+    assert "undo" not in result
 
 
 @pytest.mark.parametrize("saved", [False, True])
