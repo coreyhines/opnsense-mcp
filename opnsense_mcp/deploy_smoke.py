@@ -62,6 +62,20 @@ def schema_problems(tools: list[dict[str, Any]]) -> list[str]:
     return problems
 
 
+class _NoRedirect(urllib.request.HTTPRedirectHandler):
+    """Report a redirect as an HTTP error.
+
+    urllib repeats the Authorization header to the new address, whatever host
+    that is, so following one could hand the bearer to somebody else.
+    """
+
+    def redirect_request(self, *args: Any, **kwargs: Any) -> None:
+        """Decline, which makes urllib raise HTTPError."""
+
+
+_OPENER = urllib.request.build_opener(_NoRedirect)
+
+
 def _post(
     url: str, key: str, body: dict, session: str | None
 ) -> tuple[Any, str | None]:
@@ -74,7 +88,7 @@ def _post(
         headers["Mcp-Session-Id"] = session
     request = urllib.request.Request(url, json.dumps(body).encode(), headers)
     # Scheme restricted to http(s) by _require_http before any request.
-    with urllib.request.urlopen(request, timeout=20) as response:  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
+    with _OPENER.open(request, timeout=20) as response:  # noqa: S310  # nosec B310  # nosemgrep: python.lang.security.audit.dynamic-urllib-use-detected.dynamic-urllib-use-detected
         sid = response.headers.get("Mcp-Session-Id") or session
         text = response.read().decode()
     if not text.strip():
