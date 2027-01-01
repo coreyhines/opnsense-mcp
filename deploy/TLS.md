@@ -69,6 +69,6 @@ ca = os.getenv("OPNSENSE_CA_BUNDLE") or requests.certs.where()
 print(requests.get(url, verify=ca, allow_redirects=False, timeout=10).status_code)'
 ```
 
-`401` means the certificate is fine. An `SSLError` names the problem. OPNsense's own self-signed certificate often does not name the host you use. In that case issue one under **System > Trust > Certificates** with the right name and select it under **System > Settings > Administration**.
+Any HTTP status means the certificate was accepted; `302` (to the login page) and `401` are the usual answers to a request without a key. Only an `SSLError` means it was refused, and it names the problem. OPNsense's own self-signed certificate often does not name the host you use. In that case issue one under **System > Trust > Certificates** with the right name and select it under **System > Settings > Administration**.
 
 `OPNSENSE_SSL_VERIFY` is ignored. A value such as `false` gives one warning at startup; remove the line.
