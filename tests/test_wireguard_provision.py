@@ -695,10 +695,13 @@ async def test_a_timed_out_add_is_found_whatever_order_its_addresses_come_in() -
     assert result["uuid"] == "new-uuid"
 
 
-async def test_a_refused_add_never_points_at_an_identical_peer() -> None:
+@pytest.mark.parametrize(
+    "answer", [{"result": "failed"}, RequestError("HTTP 403: Forbidden")]
+)
+async def test_a_refused_add_never_points_at_an_identical_peer(answer: Any) -> None:
     """Another writer won the race with the very same values."""
     firewall = Firewall()
-    firewall.add_answer = {"result": "failed"}
+    firewall.add_answer = answer
 
     result = await _provision(firewall)
 

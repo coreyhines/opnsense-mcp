@@ -559,9 +559,9 @@ class ProvisionWgPeerTool(_WgWriteBase):
             failure = _write_error(exc)
             refused = bool(exc.validations)
         except Exception as exc:  # noqa: BLE001
-            # The transport's wording for a body that says `result: failed`.
-            # Anything else, a timeout above all, leaves the outcome open.
-            refused = str(exc).startswith("API error:")
+            # The transport's wording for a body that says `result: failed` and
+            # for a 4xx. A timeout or a 5xx leaves the outcome open.
+            refused = str(exc).startswith(("API error:", "HTTP 4"))
             logger.error("Failed to create WireGuard client: %s", redact_keys(exc))
             failure = {"status": "error", "error": redact_keys(exc)}
         if refused:
