@@ -8,6 +8,7 @@ key here, because most of these rules are about telling keys apart.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import copy
 import hashlib
@@ -100,6 +101,8 @@ class Firewall:
     ) -> dict[str, Any] | list[Any]:
         body = kwargs.get("json")
         self.requests.append((endpoint, body))
+        # A real request yields here, which is what lets two calls interleave.
+        await asyncio.sleep(0)
         if endpoint == SEARCH_SERVER:
             return self._rows(self.servers)
         if endpoint == SEARCH_CLIENT:
@@ -313,6 +316,18 @@ def test_the_last_guard_removes_a_key_it_was_not_told_about() -> None:
     assert result["n"] == 1
 
 
+async def test_a_key_read_back_from_the_firewall_does_not_reach_the_result() -> None:
+    """The read-back comparison quotes what the firewall stored."""
+    firewall = Firewall()
+    read = firewall._get
+    firewall._get = lambda uuid: {"client": read(uuid)["client"] | {"name": SECRET}}
+
+    result = await _provision(firewall, apply=True)
+
+    assert result["verified"] is False
+    assert offenders_in(str(result)) == [HOME_PUBLIC]
+
+
 async def test_a_private_key_in_an_error_body_is_not_returned_or_logged(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -425,8 +440,6 @@ async def test_a_truncated_client_list_is_refused() -> None:
 
 
 async def test_two_calls_at_once_get_different_addresses() -> None:
-    import asyncio
-
     firewall = Firewall()
     tool = ProvisionWgPeerTool(firewall)
 
@@ -458,6 +471,17 @@ async def test_other_instances_are_never_written_to(wanted: str, enabled: str) -
 
     assert result["status"] == "error"
     assert {path for path, _ in firewall.requests} == {SEARCH_SERVER, SEARCH_CLIENT}
+
+
+@pytest.mark.parametrize("setting", [{"disableroutes": "1"}, {"gateway": "192.0.2.1"}])
+async def test_either_site_to_site_setting_is_enough_to_refuse(
+    setting: dict[str, str],
+) -> None:
+    firewall = Firewall()
+    firewall.home.update(setting)
+
+    assert (await _provision(firewall))["status"] == "error"
+    assert firewall.sent(ADD) == []
 
 
 async def test_a_good_call_writes_only_the_new_client() -> None:
