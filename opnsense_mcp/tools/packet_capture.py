@@ -323,11 +323,14 @@ class PacketCaptureTool2:
             try:
                 _stdin, stdout, _stderr = client.exec_command("ifconfig -l")  # nosec B601 — static command
                 devices = stdout.read().decode(errors="replace").split()
+                exit_status = stdout.channel.recv_exit_status()
             finally:
                 client.close()
         except Exception as e:
             logger.warning("Failed to read the device list: %s", e)
             return None, f"{reason}. The device list could not be read either: {e}"
+        if exit_status != 0:
+            return None, f"{reason}. ifconfig -l failed with exit {exit_status}"
         if interface in devices:
             return interface, ""
         return None, f"{reason}. The firewall has no device of that name either"
@@ -800,11 +803,12 @@ class PacketCaptureTool2:
                 stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
                 out = stdout.read().decode(errors="replace")
                 err = stderr.read().decode(errors="replace")
+                exit_status = stdout.channel.recv_exit_status()
                 client.close()
-                if "not found" in err or "No such interface" in err:
+                if exit_status != 0:
                     return {
                         "status": "error",
-                        "error": f"Interface '{interface}' not found",
+                        "error": f"Interface '{interface}' not found: {err.strip()}",
                         "guidance": "Use diagnostics(action='interfaces') to see available interfaces.",
                     }
                 return {

@@ -32,8 +32,11 @@ SITE_NAMES = ["wan", "lan", "wifi", "guest", "lab", "mgmt"]
 class Ssh:
     """Records every command; only `ifconfig -l` and `which` have output."""
 
-    def __init__(self, devices: bytes | Exception = DEVICES) -> None:
+    def __init__(
+        self, devices: bytes | Exception = DEVICES, failing: str | None = None
+    ) -> None:
         self.devices = devices
+        self.failing = failing
         self.commands: list[str] = []
 
     def exec_command(self, command: str) -> tuple[Any, Any, Any]:
@@ -47,7 +50,8 @@ class Ssh:
             answer = b"/usr/sbin/tcpdump\n"
         out = io.BytesIO(answer)
         out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            settimeout=lambda _seconds: None, recv_exit_status=lambda: 0
+            settimeout=lambda _seconds: None,
+            recv_exit_status=lambda: int(command == self.failing),
         )
         return None, out, io.BytesIO(b"")
 
@@ -140,10 +144,13 @@ async def test_only_an_exact_device_name_is_taken_as_given(
     assert ssh.captures == []
 
 
+@pytest.mark.parametrize(
+    "ssh_args", [(OSError("channel closed"),), (DEVICES, "ifconfig -l")]
+)
 async def test_an_unread_device_list_is_an_error(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, ssh_args: tuple[Any, ...]
 ) -> None:
-    ssh = Ssh(OSError("channel closed"))
+    ssh = Ssh(*ssh_args)
     result = await _tool(monkeypatch, UNREAD[0], ssh).execute({"interface": "igb1"})
     assert result["status"] == "error"
     assert ssh.captures == []
@@ -160,5 +167,15 @@ async def test_the_served_tool_resolves_names_from_the_firewall(
     result = await tool.execute({"interface": name})
     assert result["status"] == "success"
     assert f"-i {device}" in ssh.captures[0]
-    await tool.execute({"action": "test_interface", "interface": name})
+    result = await tool.execute({"action": "test_interface", "interface": name})
+    assert result["status"] == "success"
     assert ssh.commands[-1] == f"ifconfig {device}"
+
+
+async def test_a_failed_ifconfig_is_not_a_working_interface(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """FreeBSD says "does not exist", which the old text match missed."""
+    tool = _tool(monkeypatch, OVERVIEW, Ssh(failing="ifconfig igb0"))
+    result = await tool.execute({"action": "test_interface", "interface": "wan"})
+    assert result["status"] == "error"
