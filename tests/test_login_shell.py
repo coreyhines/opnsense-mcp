@@ -8,6 +8,7 @@ run a real shell behind a real paramiko server.
 from __future__ import annotations
 
 import ast
+import os
 import shlex
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -45,6 +46,7 @@ TEXTS = [
     r"back\slash \\ \n",
     "a;b|c&d>e<f*?[g]{h,i}~#^",
     "ünï ☃",
+    "}",
 ]
 
 
@@ -63,6 +65,11 @@ def remote(server: LoginShell, monkeypatch: pytest.MonkeyPatch) -> LoginShell:
     monkeypatch.setattr(OPNsenseSSHClient, "get_ssh_client", get)
     monkeypatch.setattr(PacketCaptureTool2, "_dev_workspace", lambda _self: False)
     return server
+
+
+@pytest.mark.skipif("CI" not in os.environ, reason="only CI must have a csh")
+def test_ci_has_a_csh() -> None:
+    assert CSH
 
 
 @pytest.mark.skipif(CSH is None, reason="no csh installed: apt tcsh")
@@ -138,7 +145,7 @@ def test_large_output_on_both_streams_does_not_block(server: LoginShell) -> None
     script = "head -c 5000000 /dev/zero >&2; head -c 5000000 /dev/zero; echo done"
     out, err, status = ssh_client.run_script(connect(server), script)
     assert (len(out), status) == (5_000_005, 0)
-    assert err
+    assert len(err) == ssh_client.STDERR_LIMIT
 
 
 def test_a_script_that_arrives_in_part_runs_nothing(server: LoginShell) -> None:
@@ -162,7 +169,19 @@ def test_text_that_cannot_be_sent_is_refused(text: str) -> None:
     client.exec_command.assert_not_called()
 
 
-CONTROL = ["a\nb", "a\rb", "a\tb", "a\0b", "a\x1bb", "a\x7fb", "a\x85b", "a\u2028b"]
+CONTROL = [
+    "\n",
+    "a\n",
+    "\ta",
+    "a\nb",
+    "a\rb",
+    "a\tb",
+    "a\0b",
+    "a\x1bb",
+    "a\x7fb",
+    "a\x85b",
+    "a\u2028b",
+]
 
 
 @pytest.mark.parametrize("text", CONTROL)
@@ -194,12 +213,15 @@ def test_one_place_runs_commands_and_sends_fixed_text() -> None:
     calls = []
     for path in Path(next(iter(opnsense_mcp.__path__))).rglob("*.py"):
         for node in ast.walk(ast.parse(path.read_text())):
-            if isinstance(node, ast.Attribute) and node.attr in {
-                "exec_command",
-                "invoke_shell",
-            }:
+            if isinstance(node, ast.Attribute) and node.attr == "invoke_shell":
                 calls.append((path.name, node.attr))
-    assert calls == [("ssh_client.py", "exec_command")]
+            if (
+                isinstance(node, ast.Call)
+                and isinstance(node.func, ast.Attribute)
+                and node.func.attr == "exec_command"
+            ):
+                calls.append((path.name, ast.unparse(node.args[0])))
+    assert calls == [("ssh_client.py", "REMOTE_COMMAND")]
     assert ssh_client.REMOTE_COMMAND == FIXED
 
 
@@ -210,3 +232,28 @@ def test_a_failed_login_closes_its_client(monkeypatch: pytest.MonkeyPatch) -> No
     with pytest.raises(OSError, match="refused"):
         OPNsenseSSHClient(ssh_host="192.0.2.1", ssh_user="nobody").get_ssh_client()
     client.close.assert_called_once()
+
+
+def test_error_text_that_cannot_be_read_is_an_error() -> None:
+    client, out, err = MagicMock(), MagicMock(), MagicMock()
+    out.read.return_value = b""
+    err.read.side_effect = OSError("gone")
+    client.exec_command.return_value = (None, out, err)
+    with pytest.raises(OSError, match="gone"):
+        ssh_client.run_script(client, "true")
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        *({"subnet_bits": n} for n in (True, 24.5, float("nan"), float("inf"), "x")),
+        *({"reason": r} for r in (False, [], 5)),
+    ],
+)
+async def test_an_address_change_checks_its_types_first(bad: dict[str, Any]) -> None:
+    client = MagicMock()
+    result = await SetInterfaceAddressTool(client).execute(
+        {"interface": "opt1", "address": "192.0.2.1", "subnet_bits": 24, **bad}
+    )
+    assert result["status"] == "error"
+    client._make_request.assert_not_called()

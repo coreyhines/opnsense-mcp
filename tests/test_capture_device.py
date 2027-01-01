@@ -72,6 +72,7 @@ def _tool(
 
     def connect() -> Ssh:
         ssh.opened += 1
+        ssh.connections += 1
         return ssh
 
     monkeypatch.setattr(tool, "_get_client", connect)
@@ -313,7 +314,7 @@ NAN, INF = float("nan"), float("inf")
 @pytest.mark.parametrize(
     "params",
     [
-        *({"duration": bad} for bad in (NAN, INF, -INF, True, "5", [], None)),
+        *({"duration": bad} for bad in (NAN, INF, -INF, True, "5", [], None, 10**400)),
         *({"count": bad} for bad in (NAN, INF, True, "5", 2.5, [])),
         *(
             {"preview_bytes": bad}
@@ -329,8 +330,7 @@ async def test_a_number_that_is_none_is_refused_before_any_connection(
         {"interface": "igb0", **params}
     )
     assert result["status"] == "error"
-    assert ssh.opened == 0
-    assert ssh.commands == []
+    assert ssh.connections == 0
 
 
 async def test_whole_floats_and_a_null_preview_are_fine(
@@ -342,3 +342,16 @@ async def test_whole_floats_and_a_null_preview_are_fine(
     )
     assert result["status"] == "success"
     assert ssh.captures == ["sudo timeout 1.5 tcpdump -nnevvv -i igb0 -c 5"]
+
+
+@pytest.mark.parametrize(
+    "numbers",
+    [{"duration": "5"}, {"duration": NAN}, {"count": "5"}, {"preview_bytes": "5"}],
+)
+async def test_start_capture_checks_its_numbers_itself(
+    monkeypatch: pytest.MonkeyPatch, numbers: dict[str, Any]
+) -> None:
+    ssh = Ssh()
+    result = await _tool(monkeypatch, OVERVIEW, ssh).start_capture("igb0", **numbers)
+    assert result["status"] == "error"
+    assert ssh.connections == 0

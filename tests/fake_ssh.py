@@ -15,6 +15,7 @@ class FakeSsh:
     def __init__(self) -> None:
         self.commands: list[str] = []
         self.opened = 0
+        self.connections = 0
 
     def answer(self, script: str) -> tuple[bytes, bytes, int]:
         """Output, error output and exit status of a script."""

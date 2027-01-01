@@ -76,8 +76,8 @@ def wrap_script(script: str) -> str:
     """Make sh read all of the script before it runs any of it.
 
     The script arrives on the same standard input that its commands would
-    read, so they get /dev/null. A script cut off on the way is a syntax error
-    and runs nothing.
+    read, so they get /dev/null. A script cut off before its end is a syntax
+    error and runs nothing.
     """
     return f"{{\n{script}\n}} </dev/null\n"
 
@@ -114,6 +114,7 @@ def run_script(
         raise ValueError("a script cannot hold a NUL character")
     data = wrap_script(script).encode()
     errors: list[bytes] = []
+    failures: list[Exception] = []
 
     with ssh_deadline(client, seconds):
         _stdin, stdout, stderr = client.exec_command(REMOTE_COMMAND, timeout=seconds)  # nosec B601 — fixed text
@@ -124,14 +125,16 @@ def run_script(
         def read_errors() -> None:
             try:
                 errors.append(_read_all(stderr, STDERR_LIMIT))
-            except OSError as exc:
-                logger.warning("Failed to read the remote error text: %s", exc)
+            except Exception as exc:  # noqa: BLE001 - raised below
+                failures.append(exc)
 
         # Both streams share one SSH window, so neither may wait for the other.
         reader = threading.Thread(target=read_errors, daemon=True)
         reader.start()
         out = _read_all(stdout, limit)
         reader.join()
+        if failures:
+            raise failures[0]
         status = channel.recv_exit_status()
     return out, b"".join(errors).decode(errors="replace"), status
 

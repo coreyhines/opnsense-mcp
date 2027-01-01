@@ -64,6 +64,7 @@ class Firewall(paramiko.ServerInterface):
         with contextlib.suppress(OSError, EOFError):
             channel.sendall(b"x" * BIG if self.stall == "big" else b"igb0\n")
             if self.stall == "exit":
+                channel.shutdown_write()
                 self.released.wait(20)
             channel.send_exit_status(0)
             channel.close()

@@ -43,11 +43,9 @@ MAX_PREVIEW_BYTES = 10_000_000
 
 def _is_number(value: Any) -> bool:
     """A finite number. NaN passes every comparison, and True counts as 1."""
-    return (
-        isinstance(value, int | float)
-        and not isinstance(value, bool)
-        and math.isfinite(value)
-    )
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, int) and not isinstance(value, bool)
 
 
 def _filter_problem(value: Any) -> dict[str, Any] | None:
@@ -64,7 +62,7 @@ def _filter_problem(value: Any) -> dict[str, Any] | None:
         error = "filter must be text"
     elif value.strip().startswith("-"):
         error = "filter must not start with '-'"
-    elif has_control_characters(value.strip()):
+    elif has_control_characters(value):
         error = "filter must not hold a line break, tab or other control character"
     else:
         return None
@@ -451,6 +449,12 @@ class PacketCaptureTool2:
         - mode: 'raw' (default) streams pcap data; 'text' streams human-readable tcpdump output (-nnevvvi).
         Always resolves logical interface names to OS device names. Returns error if resolution fails.
         """
+        # These become part of the script as they are. None and 0 mean "not given".
+        if not all(_is_number(n) for n in (duration or 0, count or 0, preview_bytes)):
+            return {
+                "status": "error",
+                "error": "duration, count and preview_bytes must be numbers",
+            }
         problem = _filter_problem(filter_expr)
         if problem:
             return problem

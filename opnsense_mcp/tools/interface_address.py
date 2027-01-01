@@ -181,17 +181,24 @@ class SetInterfaceAddressTool:
 
         interface = (params.get("interface") or "").strip()
         raw_address = (params.get("address") or "").strip()
-        reason = params.get("reason") or ""
+        reason = params.get("reason")
+        if reason is None:
+            reason = ""
         if not isinstance(reason, str) or has_control_characters(reason):
             return {
                 "status": "error",
                 "error": "reason must be text without a line break, tab or other "
                 "control character",
             }
-        bits = params.get("subnet_bits")
-        if isinstance(bits, bool) or (
-            isinstance(bits, float) and not bits.is_integer()
-        ):
+        raw_bits = params.get("subnet_bits")
+        try:
+            bits = int(raw_bits)
+            whole = not isinstance(raw_bits, bool) and (
+                not isinstance(raw_bits, float) or raw_bits == bits
+            )
+        except (TypeError, ValueError, OverflowError):
+            whole = False
+        if not whole:
             return {"status": "error", "error": "subnet_bits must be a whole number"}
 
         try:
@@ -237,10 +244,6 @@ class SetInterfaceAddressTool:
                     ),
                 }
 
-            try:
-                bits = int(bits)
-            except (TypeError, ValueError):
-                return {"status": "error", "error": "subnet_bits must be a number"}
             limit = 32 if address.version == 4 else 128
             # A /0 is syntactically fine and operationally never what was meant:
             # it claims the entire address space on the interface.
