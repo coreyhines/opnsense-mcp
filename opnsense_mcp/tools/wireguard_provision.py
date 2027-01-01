@@ -50,6 +50,10 @@ logger = logging.getLogger(__name__)
 
 PRIVATE_KEY_PLACEHOLDER = "<PASTE THE DEVICE'S OWN PRIVATE KEY HERE>"
 ENDPOINT_PLACEHOLDER = "<PUBLIC HOSTNAME OR ADDRESS OF THE FIREWALL>"
+LOADS_LATER = (
+    "the client was sent as enabled, so if it is in the staged config any later "
+    "WireGuard apply loads it, also one made for another change. Remove it first"
+)
 FULL_TUNNEL = {4: "0.0.0.0/0", 6: "::/0"}
 
 _PUBKEY = re.compile(r"[A-Za-z0-9+/]{43}=")
@@ -169,25 +173,29 @@ def allocate(
 ) -> list[Any]:
     """One free host address per family the instance carries, or a refusal."""
     held = _held_networks(servers, clients)
-    pools: dict[int, Any] = {}
+    pools: dict[int, list[Any]] = {}
     for entry in split_list(instance.get("tunneladdress")):
         interface = ipaddress.ip_interface(entry)
-        if interface.version in pools:
-            continue
-        if "/" not in entry:
-            raise ProvisionError(
-                f"the instance's tunnel address {entry} has no prefix length, so "
-                f"its network is unknown. Set one with set_instance first"
-            )
-        pools[interface.version] = interface.network
+        networks = pools.setdefault(interface.version, [])
+        # Without a prefix length the entry names an address, not a network.
+        if "/" in entry:
+            networks.append(interface.network)
     if not pools:
         raise ProvisionError("the instance has no tunnel address to allocate from")
 
     addresses = []
-    for _, network in sorted(pools.items()):
-        address = next_free_address(network, held)
+    for version, networks in sorted(pools.items()):
+        if not networks:
+            raise ProvisionError(
+                f"the instance's IPv{version} tunnel address has no prefix length, "
+                f"so its network is unknown. Set one with set_instance first"
+            )
+        free = (next_free_address(network, held) for network in networks)
+        address = next((a for a in free if a is not None), None)
         if address is None:
-            raise ProvisionError(f"no free address is left in {network}")
+            raise ProvisionError(
+                f"no free address is left in {', '.join(map(str, networks))}"
+            )
         addresses.append(address)
     return addresses
 
@@ -271,11 +279,24 @@ def client_side(
         re.fullmatch(r"[0-9]{1,5}", keepalive) and 0 < int(keepalive) < 65536
     ):
         raise ProvisionError("keepalive must be a number of seconds from 1 to 65535")
+    allowed = networks or [FULL_TUNNEL[a.version] for a in addresses]
+    # Collapsed, because the two /1 halves of a family are everything too.
+    missing = [
+        version
+        for version, everything in FULL_TUNNEL.items()
+        if ipaddress.ip_network(everything)
+        not in ipaddress.collapse_addresses(
+            n for n in map(ipaddress.ip_network, allowed) if n.version == version
+        )
+    ]
     return {
         "endpoint": _endpoint(endpoint, str(instance.get("port") or ""))
         if endpoint
         else "",
-        "allowed_ips": networks or [FULL_TUNNEL[a.version] for a in addresses],
+        "allowed_ips": allowed,
+        # Only a tunnel that takes everything in one family reads as if it took
+        # everything; a split tunnel is expected to leave traffic out.
+        "outside_tunnel": f"IPv{missing[0]}" if len(missing) == 1 else "",
         "full_tunnel_default": not networks,
         "dns": _client_dns(chosen("peer_dns")),
         "keepalive": keepalive,
@@ -311,7 +332,8 @@ def only_known_keys(value: Any, known: frozenset[str]) -> Any:
 
     The result has to carry the server's public key, so the blanket redaction
     the other tools use on errors does not fit. Anything else of that shape is a
-    bug somewhere above, and this is where it stops.
+    bug somewhere above, and this is where it stops. The caller's own key is not
+    exempt: it may be a private key pasted by mistake.
     """
     if isinstance(value, dict):
         return {
@@ -485,7 +507,7 @@ class ProvisionWgPeerTool(_WgWriteBase):
 
         uuid, problem = await self._create(record)
         if problem:
-            return only_known_keys(problem, frozenset({pubkey, server_pubkey}))
+            return only_known_keys(problem, frozenset({server_pubkey}))
 
         result: dict[str, Any] = {
             "status": "success",
@@ -499,11 +521,16 @@ class ProvisionWgPeerTool(_WgWriteBase):
             "full_tunnel_default": side["full_tunnel_default"],
             "undo": _undo(uuid),
         }
+        if side["outside_tunnel"]:
+            result["warning"] = (
+                f"this is not a full tunnel: {side['outside_tunnel']} traffic of the "
+                f"client goes outside it"
+            )
         result.update(await self._load(bool(params.get("apply")), record, uuid))
         if result["applied"] and result.get("verified"):
             device = str(instance.get("interface") or "")
             result.update(await self._kernel_has(device, name))
-        return only_known_keys(result, frozenset({pubkey, server_pubkey}))
+        return only_known_keys(result, frozenset({server_pubkey}))
 
     @staticmethod
     def _check_keys(
@@ -572,10 +599,7 @@ class ProvisionWgPeerTool(_WgWriteBase):
         except Exception as exc:  # noqa: BLE001
             check = f"the client list could not be read back: {redact_keys(exc)}"
             if failure:
-                return "", failure | {
-                    "created": None,
-                    "check": f"{check}. Look for {record['name']!r} with list_peers",
-                }
+                return "", failure | _unknown(record, check)
             return saved_uuid, _left_behind(saved_uuid, record, check)
 
         # By uuid, or by everything that was sent. Not by key alone: another
@@ -592,7 +616,8 @@ class ProvisionWgPeerTool(_WgWriteBase):
         )
         if failure:
             if stored is None:
-                return "", failure | {"created": False}
+                # Not proof of absence: the firewall may still be saving it.
+                return "", failure | _unknown(record, "the client is not listed yet")
             uuid = str(stored.get("uuid") or "")
             return uuid, _left_behind(
                 uuid,
@@ -687,6 +712,19 @@ def _differing(
     ]
 
 
+def _unknown(record: dict[str, str], why: str) -> dict[str, Any]:
+    """What to add to a failure when the add may still have gone through."""
+    return {
+        "created": None,
+        "name": record["name"],
+        "check": (
+            f"{why}, so it is unknown whether the client was created. Look for "
+            f"{record['name']!r} with action=list_peers before trying again"
+        ),
+        "warning": LOADS_LATER,
+    }
+
+
 def _undo(uuid: str) -> str:
     """How to remove the peer this call created."""
     return (
@@ -708,6 +746,8 @@ def _left_behind(
         "tunnel_addresses": split_list(record["tunneladdress"]),
         "instance_uuid": record["servers"],
         "applied": False,
+        "staged": created,
+        "warning": LOADS_LATER,
         "undo": _undo(uuid)
         if uuid
         else f"find {record['name']!r} with action=list_peers, then delete_peer",

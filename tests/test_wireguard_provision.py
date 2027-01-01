@@ -328,10 +328,27 @@ def test_the_server_does_not_log_a_pasted_key_at_debug_level(
     server.main()
 
     shown = capsys.readouterr().out
-    assert "tools/call" in caplog.text, "the request never reached the loop"
+    assert "1: tools/call wireguard" in caplog.text
     assert json.loads(shown)["id"] == 1
     assert SECRET[:-1] not in shown + caplog.text
     assert firewall.requests == []
+
+
+@pytest.mark.parametrize("text", [SECRET, SECRET[:-1], "x\nERROR forged line"])
+@pytest.mark.parametrize("field", ["id", "method", "tool"])
+def test_caller_text_in_a_log_line_is_bounded(field: str, text: str) -> None:
+    from opnsense_mcp.server import describe_message
+
+    message = {"id": 1, "method": "tools/call", "params": {"name": "wireguard"}}
+    if field == "tool":
+        message["params"] = {"name": text}
+    else:
+        message[field] = text
+
+    line = describe_message(message, {"wireguard": None})
+
+    assert text not in line
+    assert line.isprintable()
 
 
 @pytest.mark.parametrize("value", ["", "A" * 43 + "=", "A" * 42 + "B=", "é" * 44])
@@ -468,6 +485,44 @@ async def test_a_full_network_is_refused_before_anything_is_written() -> None:
     assert result["status"] == "error"
     assert result["created"] is False
     assert firewall.sent(ADD) == []
+
+
+def _halves(network: str) -> str:
+    """The two /1 networks some clients use in place of a default route."""
+    return ",".join(str(half) for half in ipaddress.ip_network(network).subnets())
+
+
+async def test_the_next_network_of_a_family_is_used_when_the_first_is_full() -> None:
+    firewall = Firewall()
+    firewall.home["tunneladdress"] = "192.168.10.1/24,192.168.20.1/24"
+    firewall.clients[0]["tunneladdress"] = "192.168.10.0/24"
+
+    assert (await _provision(firewall))["tunnel_addresses"] == ["192.168.20.2/32"]
+
+
+@pytest.mark.parametrize(
+    ("addresses", "allowed", "outside"),
+    [
+        ("192.168.10.1/24", "", "IPv6"),
+        ("fd0b:cafe:f::1/64", "", "IPv4"),
+        ("192.168.10.1/24,fd0b:cafe:f::1/64", "", None),
+        ("192.168.10.1/24", "192.168.0.0/16", None),
+        ("192.168.10.1/24", f"0.0.0.0/0,{_halves('::/0')}", None),
+        ("192.168.10.1/24", _halves("0.0.0.0/0"), "IPv6"),
+    ],
+)
+async def test_a_family_left_outside_a_full_tunnel_is_named(
+    addresses: str, allowed: str, outside: str | None
+) -> None:
+    firewall = Firewall()
+    firewall.home["tunneladdress"] = addresses
+
+    result = await _provision(firewall, allowed_ips=allowed)
+
+    assert result["status"] == "success"
+    assert len(result["tunnel_addresses"]) == len(addresses.split(","))
+    assert ("warning" in result) is (outside is not None)
+    assert outside is None or outside in result["warning"]
 
 
 async def test_an_unreadable_stored_address_is_refused() -> None:
@@ -633,6 +688,20 @@ async def test_a_timed_out_add_that_landed_is_reported_as_created() -> None:
     assert firewall.sent(WG_RECONFIGURE) == []
 
 
+async def test_a_timed_out_add_that_is_not_listed_yet_is_unknown() -> None:
+    """The firewall may still be saving it when the list is read."""
+    firewall = Firewall()
+    firewall.add_stores = False
+    firewall.add_answer = RequestError("Request timed out")
+
+    result = await _provision(firewall, apply=True)
+
+    assert result["status"] == "error"
+    assert result["created"] is None
+    assert "list_peers" in result["check"]
+    assert firewall.sent(WG_RECONFIGURE) == []
+
+
 async def test_a_failed_add_that_cannot_be_checked_says_it_is_unknown() -> None:
     firewall = Firewall()
     firewall.add_answer = RequestError("Request timed out")
@@ -677,7 +746,8 @@ async def test_an_address_taken_meanwhile_is_not_applied() -> None:
     result = await _provision(firewall, apply=True)
 
     assert result["status"] == "error"
-    assert result["created"] is True
+    assert (result["created"], result["staged"]) == (True, True)
+    assert "later WireGuard apply" in result["warning"]
     assert "new-uuid" in result["undo"]
     assert firewall.sent(WG_RECONFIGURE) == []
 
@@ -754,7 +824,12 @@ async def test_an_apply_is_unverified_when_another_key_was_stored() -> None:
         "client": read(uuid)["client"] | {"pubkey": _key("swapped")}
     }
 
-    assert (await _provision(firewall, apply=True))["verified"] is False
+    result = await _provision(firewall, apply=True)
+
+    assert result["verified"] is False
+    assert list(result["mismatched"]) == ["pubkey"]
+    # What was passed as public may be a private key pasted by mistake.
+    assert offenders_in(str(result)) == [HOME_PUBLIC]
 
 
 @pytest.mark.parametrize(

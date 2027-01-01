@@ -106,6 +106,7 @@ _ensure_runtime_deps()
 import asyncio
 import hmac
 import json
+import re
 
 from fastmcp.server.auth import AccessToken, TokenVerifier
 
@@ -556,6 +557,28 @@ def error_response(
     }
 
 
+def describe_message(message: dict[str, Any], tools: dict[str, Any]) -> str:
+    """The id, method and tool of a request, safe to write to a log.
+
+    All three are caller text. The id and method are shown only when short and
+    plain, which a key or a line break is not, and the tool only when it exists.
+    """
+
+    def plain(value: Any) -> str:
+        text = str(value)
+        return text if re.fullmatch(r"[A-Za-z0-9_./-]{1,40}", text) else "<not shown>"
+
+    shown = f"{plain(message.get('id'))}: {plain(message.get('method'))}"
+    params = message.get("params") or message
+    tool = (
+        params.get("name") or params.get("tool") if isinstance(params, dict) else None
+    )
+    if tool is None:
+        return shown
+    known = isinstance(tool, str) and tool in tools
+    return f"{shown} {tool if known else '<unknown tool>'}"
+
+
 def main() -> None:
     """Main entry point for the MCP server."""
     # Configure logging
@@ -634,7 +657,7 @@ def main() -> None:
                 # Parse the JSON message
                 message = json.loads(line)
                 msg_id = message.get("id")
-                logger.debug("Parsed message %s: %s", msg_id, message.get("method"))
+                logger.debug("Parsed message %s", describe_message(message, exposed))
 
                 # Validate required fields
                 if "jsonrpc" not in message or message["jsonrpc"] != "2.0":
@@ -658,7 +681,8 @@ def main() -> None:
                 if response is not None:
                     sys.stdout.write(json.dumps(response) + "\n")
                     sys.stdout.flush()
-                    logger.debug(f"Sent response: {response}")
+                    # Not the response: an error in it can quote the request.
+                    logger.debug("Sent a response")
                 elif msg_id is not None:
                     err = error_response(
                         -32601,
