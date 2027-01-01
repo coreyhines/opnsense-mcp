@@ -21,6 +21,7 @@ import re
 import sys
 import traceback
 from collections.abc import Iterator, Mapping
+from pathlib import PurePath
 from typing import Any
 
 MAX_FRAMES = 40
@@ -31,8 +32,16 @@ SHORTEST_QUOTE = 4
 
 NOT_SHOWN = "<not shown>"
 
-# These write whole requests, responses or URLs at DEBUG.
-PAYLOAD_LOGGERS = ("mcp", "sse_starlette", "urllib3")
+# A one-line summary stops here; a traceback goes on to MAX_EXCEPTIONS.
+MAX_SUMMARY = 8
+
+# These write whole requests, arguments, responses or URLs below the given level.
+PAYLOAD_LOGGERS = {
+    "fastmcp": logging.INFO,
+    "mcp": logging.INFO,
+    "sse_starlette": logging.INFO,
+    "urllib3": logging.ERROR,
+}
 
 _UUID = re.compile(r"[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
 
@@ -102,8 +111,29 @@ def describe_exception(exc: BaseException) -> str:
     return "\n".join(lines)
 
 
+def exception_summary(exc: BaseException) -> str:
+    """One line: each exception of the chain, and where it was raised."""
+    parts: list[str] = []
+    seen: set[int] = set()
+    waiting: list[tuple[str, BaseException]] = [("", exc)]
+    while waiting and len(seen) < MAX_SUMMARY:
+        relation, current = waiting.pop(0)
+        if id(current) in seen:
+            continue
+        seen.add(id(current))
+        part = f"{relation} {exception_name(current)}".lstrip()
+        frames = list(traceback.walk_tb(current.__traceback__))
+        if frames:
+            frame, line = frames[-1]
+            file = PurePath(frame.f_code.co_filename).name
+            part += f" at {file}:{line} in {frame.f_code.co_name}"
+        parts.append(part)
+        waiting.extend(_linked(current))
+    return ", ".join(parts)
+
+
 def shown_id(value: Any) -> str:
-    """*value* when it is a UUID or an IP address, which no key or password is."""
+    """*value* when it is a UUID or an IP address, which a secret seldom is."""
     text = str(value)
     if _UUID.fullmatch(text):
         return text
@@ -123,9 +153,9 @@ def shown_endpoint(endpoint: str) -> str:
 
 
 def _safe_argument(value: Any) -> Any:
-    """A log argument with any exception in it reduced to its type."""
+    """A log argument with any exception in it reduced to a summary."""
     if isinstance(value, BaseException):
-        return exception_name(value)
+        return exception_summary(value)
     if type(value) is dict:
         return {key: _safe_argument(item) for key, item in value.items()}
     if type(value) in (list, tuple):
@@ -145,16 +175,39 @@ def _without_quotes(message: str, exc: BaseException) -> str:
         seen.add(id(current))
         for text in (str(current), repr(current)):
             if len(text) >= SHORTEST_QUOTE:
-                texts.setdefault(text, exception_name(current))
+                texts.setdefault(text, exception_summary(current))
         waiting.extend(linked for _, linked in _linked(current))
-    # Longest first: a wrapper usually quotes what it wraps.
-    for text in sorted(texts, key=len, reverse=True):
-        message = message.replace(text, texts[text])
-    return message
+    if not texts:
+        return message
+    # Longest first: a wrapper usually quotes what it wraps. In one pass, so that
+    # a summary put in is not searched again.
+    quoted = "|".join(re.escape(t) for t in sorted(texts, key=len, reverse=True))
+    return re.sub(quoted, lambda found: texts[found.group()], message)
+
+
+def _hide_payload(record: logging.LogRecord) -> None:
+    """Reduce a record that a library fills with what it sends or receives.
+
+    Done here and not with a level, which the library or an environment variable
+    such as FASTMCP_LOG_LEVEL can set again.
+    """
+    if record.levelno >= PAYLOAD_LOGGERS.get(record.name.partition(".")[0], 0):
+        return
+    # With arguments the text is still a template. Without, it may be an f-string.
+    values = record.args or ()
+    if not values:
+        record.msg = f"{record.funcName}: text {NOT_SHOWN}"
+    elif isinstance(values, Mapping):
+        values = tuple(values.values())
+    errors = [exception_summary(v) for v in values if isinstance(v, BaseException)]
+    if errors:
+        record.msg = f"{record.msg} [{'; '.join(errors)}]"
+    record.args = ()
 
 
 def _clean(record: logging.LogRecord) -> None:
     """Take every exception message out of *record*."""
+    _hide_payload(record)
     exc = record.exc_info[1] if record.exc_info else None
 
     if isinstance(record.args, Mapping):
@@ -167,7 +220,7 @@ def _clean(record: logging.LogRecord) -> None:
         record.msg, record.args = "Unhandled error in a background task", ()
 
     if isinstance(record.msg, BaseException):
-        record.msg = exception_name(record.msg)
+        record.msg = exception_summary(record.msg)
 
     # An f-string has put the exception in the text before we see it.
     handled = exc if exc is not None else sys.exception()
@@ -204,5 +257,3 @@ def install_safe_logging() -> None:
     previous = logging.getLogRecordFactory()
     if not isinstance(previous, _SafeRecordFactory):
         logging.setLogRecordFactory(_SafeRecordFactory(previous))
-    for name in PAYLOAD_LOGGERS:
-        logging.getLogger(name).setLevel(logging.INFO)

@@ -674,6 +674,13 @@ def main() -> None:
 
                 # Parse the JSON message
                 message = json.loads(line)
+                if not isinstance(message, dict):
+                    err = error_response(
+                        -32600, "Invalid Request: a JSON object is required"
+                    )
+                    sys.stdout.write(json.dumps(err) + "\n")
+                    sys.stdout.flush()
+                    continue
                 msg_id = message.get("id")
                 logger.debug("Parsed message %s", describe_message(message, exposed))
 

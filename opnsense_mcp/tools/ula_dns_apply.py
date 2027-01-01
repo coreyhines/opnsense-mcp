@@ -66,6 +66,7 @@ from typing import Any
 from opnsense_mcp.tools.ula_migration import UNBOUND
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.mvc_merge import flatten_mvc_node
+from opnsense_mcp.utils.safe_log import shown_id
 
 logger = logging.getLogger(__name__)
 
@@ -340,7 +341,9 @@ class ApplyDnsUlaTool:
             try:
                 gua = await self._read(entry.uuid)
             except Exception as exc:  # noqa: BLE001
-                logger.exception("Failed to re-read host override %s", entry.uuid)
+                logger.exception(
+                    "Failed to re-read host override %s", shown_id(entry.uuid)
+                )
                 results.append(
                     entry.result(
                         OUTCOME_FAILED, reason=REASON_API_ERROR, detail=str(exc)
@@ -478,7 +481,9 @@ class ApplyDnsUlaTool:
                     "POST", UNBOUND_ADD, call_class="write", json={"host": payload}
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.exception("Failed to add ULA override for %s", entry.fqdn)
+                logger.exception(
+                    "Failed to add the ULA override for %s", shown_id(entry.uuid)
+                )
                 results.append(
                     entry.result(
                         OUTCOME_FAILED,
@@ -510,7 +515,7 @@ class ApplyDnsUlaTool:
         try:
             back = await self._read(ula_uuid)
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Failed to read back ULA override for %s", entry.fqdn)
+            logger.exception("Failed to read back ULA override %s", shown_id(ula_uuid))
             results.append(
                 entry.result(
                     OUTCOME_FAILED,
@@ -546,7 +551,7 @@ class ApplyDnsUlaTool:
                 "POST", f"{UNBOUND_DEL}/{entry.uuid}", call_class="write"
             )
         except Exception as exc:  # noqa: BLE001
-            logger.exception("Failed to delete GUA override for %s", entry.fqdn)
+            logger.exception("Failed to delete GUA override %s", shown_id(entry.uuid))
             results.append(
                 entry.result(
                     OUTCOME_FAILED,

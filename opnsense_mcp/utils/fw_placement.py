@@ -206,7 +206,7 @@ class _Resolver:
                     "GET", ALIAS_TABLE.format(name=name)
                 )
             except Exception as exc:  # noqa: BLE001 - an unknown net, not a failed check
-                logger.debug("alias_util list %s failed: %s", name, exc)
+                logger.debug("Reading an alias table failed: %s", exc)
                 data = {}
             rows = data.get("rows", []) if isinstance(data, dict) else []
             self.tables[name] = [str(r.get("ip", "")) for r in rows if r.get("ip")]

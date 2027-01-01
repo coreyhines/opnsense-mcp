@@ -189,7 +189,7 @@ class DHCPLeaseDeleteTool:
                                 "status": "deleted",
                             }
                         )
-                        logger.info(f"Deleted IPv4 lease for IP: {lease_ip}")
+                        logger.info("Deleted IPv4 lease %s", shown_id(lease_ip))
                     except Exception as e:
                         error_msg = f"Failed to delete IPv4 lease {lease_ip}: {str(e)}"
                         errors.append(error_msg)
@@ -223,7 +223,7 @@ class DHCPLeaseDeleteTool:
                                 "status": "deleted",
                             }
                         )
-                        logger.info(f"Deleted IPv6 lease for IP: {lease_ip}")
+                        logger.info("Deleted IPv6 lease %s", shown_id(lease_ip))
                     except Exception as e:
                         error_msg = f"Failed to delete IPv6 lease {lease_ip}: {str(e)}"
                         errors.append(error_msg)

@@ -208,7 +208,11 @@ class MkAliasTool(_AliasToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("Alias written but not applied: %s", exc)
+                # By the firewall's own id: the name is still only the caller's text.
+                written = result.get("uuid") if isinstance(result, dict) else None
+                logger.warning(
+                    "Alias %s written but not applied: %s", shown_id(written), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {
