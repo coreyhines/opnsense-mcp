@@ -179,6 +179,8 @@ def _dnsmasq_provider() -> Any:
             return {"rows": [HOST_ROW], "total": 1}
         if "get_host" in endpoint:
             return {"host": HOST_ROW}
+        if "leases/search" in endpoint:
+            return {"rows": [], "total": 0}
         return {"result": "saved", "status": "ok"}
 
     return DnsmasqProvider(make_request)

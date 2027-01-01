@@ -54,10 +54,9 @@ class KeaProvider:
                 arguments.get("leases"), list
             ):
                 return arguments["leases"]
-            return []
         if isinstance(response, list):
             return [item for item in response if isinstance(item, dict)]
-        return []
+        raise ValueError("the lease answer holds no lease table")
 
     async def get_v4_leases(self) -> list[dict[str, Any]]:
         """Return all DHCPv4 leases."""

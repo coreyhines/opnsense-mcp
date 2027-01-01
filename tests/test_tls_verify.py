@@ -419,6 +419,9 @@ async def test_a_certificate_that_goes_bad_later_is_an_error(
         "/api/diagnostics/interface/get_arp": [],
         "/api/diagnostics/interface/get_ndp": [],
         "/api/diagnostics/firewall/log": [],
+        "/api/kea/service/status": {"status": "running"},
+        "/api/kea/leases4/search": {"rows": []},
+        "/api/kea/leases6/search": {"rows": []},
         "/api/firewall/filter/searchRule": {"rows": [rule], "total": 1},
     }
     client = _client(firewall, ca_bundle=str(ca.bundle))

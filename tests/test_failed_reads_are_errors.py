@@ -90,8 +90,31 @@ async def test_a_failed_lease_read_is_an_error(
     client._dhcp_provider = provider(FAILING)
     result = await DHCPTool(client).execute(params)
     assert result["status"] == "error"
-    assert "plugin not installed" in result["error"]
+    for family in ("DHCPv4", "DHCPv6"):
+        assert f"{family} leases could not be read: HTTP 404" in result["error"]
     assert "total_leases" not in result
+
+
+@pytest.mark.parametrize("provider", PROVIDERS)
+async def test_a_lease_answer_without_a_table_is_an_error(provider: Any) -> None:
+    """HTTP 200 with something else in it is not an empty table."""
+    request = AsyncMock(return_value={"error": "backend unavailable"})
+    client = _client(request)
+    client._dhcp_provider = provider(request)
+    result = await DHCPTool(client).execute({})
+    assert result["status"] == "error"
+
+
+async def test_a_host_lookup_reads_the_address_key_of_a_lease() -> None:
+    """Live lease rows carry `address`, not `ip`."""
+    request = _answers(
+        {"dhcpv4/leases": {"rows": [{"address": "192.0.2.7", "hostname": "host"}]}}
+    )
+    client = _client(request)
+    client._dhcp_provider = ISCProvider(request)
+    client.resolve_dns_forward = AsyncMock(return_value=[])
+    client.resolve_dns_reverse = AsyncMock(return_value=[])
+    assert (await client.resolve_host_info("host"))["ip"] == "192.0.2.7"
 
 
 @pytest.mark.parametrize("provider", PROVIDERS)

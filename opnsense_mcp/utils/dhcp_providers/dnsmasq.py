@@ -81,10 +81,9 @@ class DnsmasqProvider:
                 return response["rows"]
             if "leases" in response and isinstance(response["leases"], list):
                 return response["leases"]
-            return []
         if isinstance(response, list):
             return [item for item in response if isinstance(item, dict)]
-        return []
+        raise ValueError("the lease answer holds no lease table")
 
     def _filter_family(
         self, leases: list[dict[str, Any]], family: int

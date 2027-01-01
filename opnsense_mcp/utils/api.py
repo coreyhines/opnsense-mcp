@@ -1508,7 +1508,7 @@ class OPNsenseClient:
             lease = v4_matches[0]
             result["dhcpv4"] = lease
             if not result["ip"]:
-                result["ip"] = lease.get("ip")
+                result["ip"] = lease.get("ip") or lease.get("address")
             if not result["mac"]:
                 result["mac"] = lease.get("mac")
             if not result["hostname"]:
@@ -1517,7 +1517,7 @@ class OPNsenseClient:
             lease = v6_matches[0]
             result["dhcpv6"] = lease
             if not result["ip"]:
-                result["ip"] = lease.get("ip")
+                result["ip"] = lease.get("ip") or lease.get("address")
             if not result["mac"]:
                 result["mac"] = lease.get("mac")
             if not result["hostname"]:
