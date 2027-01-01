@@ -1,21 +1,81 @@
+from __future__ import annotations
+
 import logging
+import math
 import os
 import shlex
 import shutil
 import subprocess  # nosec B404 — subprocess required for local process management
 import time
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-import paramiko
-
+from opnsense_mcp.tools.interface_list import InterfaceListTool
 from opnsense_mcp.utils.env import load_opnsense_env
-from opnsense_mcp.utils.ssh_client import OPNsenseSSHClient
+from opnsense_mcp.utils.ssh_client import (
+    SSH_READ_TIMEOUT,
+    OPNsenseSSHClient,
+    has_control_characters,
+    run_script,
+    ssh_deadline,
+)
+
+if TYPE_CHECKING:
+    import paramiko
 
 logger = logging.getLogger(__name__)
 
 
 DEFAULT_CAPTURE_NAME = "mcp_capture.pcap"
+
+ACTIONS = (
+    "start",
+    "stop",
+    "fetch",
+    "test",
+    "test_tcpdump",
+    "test_interface",
+    "diagnose",
+)
+
+MAX_PREVIEW_BYTES = 10_000_000
+
+
+def _is_number(value: Any) -> bool:
+    """A finite number. NaN passes every comparison, and True counts as 1."""
+    if isinstance(value, float):
+        return math.isfinite(value)
+    return isinstance(value, int) and not isinstance(value, bool)
+
+
+def _filter_problem(value: Any) -> dict[str, Any] | None:
+    """Why a capture filter is refused, as a tool answer, or None.
+
+    tcpdump runs as root and takes an option anywhere among its arguments, so
+    the filter must not be one. The ``--`` before it ends the options for
+    anything this check could miss.
+    """
+    guidance = "Give a BPF expression on one line, such as 'tcp port 443'."
+    if value is None:
+        return None
+    if not isinstance(value, str):
+        error = "filter must be text"
+    elif value.strip().startswith("-"):
+        error = "filter must not start with '-'"
+    elif has_control_characters(value):
+        error = "filter must not hold a line break, tab or other control character"
+    else:
+        return None
+    return {"status": "error", "error": error, "guidance": guidance}
+
+
+class NoDeviceError(Exception):
+    """No single device can be named for an interface."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        """Keep a fixed reason word next to the text."""
+        super().__init__(message)
+        self.reason = reason
 
 
 def capture_dir() -> Path:
@@ -294,6 +354,86 @@ class PacketCaptureTool2:
             "success": len(errors) == 0,
         }
 
+    def _run_remote(
+        self,
+        command: str,
+        seconds: float = SSH_READ_TIMEOUT,
+        limit: int | None = None,
+    ) -> tuple[bytes, str, int]:
+        """Run one command; return its output, error text and exit status."""
+        client = self._get_client()
+        try:
+            return run_script(client, command, seconds, limit)
+        finally:
+            client.close()
+
+    async def _resolve_device(self, interface: str) -> str:
+        """Find the OS device a caller's interface name means, never by guessing.
+
+        The firewall's own device list comes first: an exact device name must
+        win over another interface's description, and it needs no API. tcpdump
+        is no such check: it reads ``-i 1`` as the first device of its own
+        list, and its failure would look like a capture without packets.
+
+        Raises:
+            NoDeviceError: If the name does not mean one existing device.
+
+        """
+        if not isinstance(interface, str) or not interface.strip():
+            raise NoDeviceError("not_found", "No interface name given")
+
+        try:
+            out, err, exit_status = self._run_remote("ifconfig -l")
+        except Exception as e:
+            logger.warning("Failed to read the device list: %s", e)
+            raise NoDeviceError(
+                "list_unread", f"The firewall's device list could not be read: {e}"
+            ) from e
+        if exit_status != 0:
+            raise NoDeviceError(
+                "list_unread",
+                f"ifconfig -l failed with exit {exit_status}: {err.strip()}",
+            )
+        devices = out.decode(errors="replace").split()
+        if interface in devices:
+            return interface
+
+        listing = await InterfaceListTool(self.client).execute({"resolve": interface})
+        if "matching_devices" in listing:
+            raise NoDeviceError("ambiguous", str(listing.get("error")))
+        if listing.get("status") != "success":
+            raise NoDeviceError(
+                "list_unread",
+                f"The interface list could not be read, so {interface!r} cannot "
+                f"be matched to a device: {listing.get('error')}",
+            )
+        device = listing.get("resolved_device")
+        if not device:
+            raise NoDeviceError(
+                "not_found",
+                f"{interface!r} is neither in the interface list nor a device",
+            )
+        if device not in devices:
+            raise NoDeviceError(
+                "not_found",
+                f"Interface {interface!r} is {device}, which does not exist now",
+            )
+        return device
+
+    @staticmethod
+    def _unresolved(interface: str, problem: NoDeviceError) -> dict[str, Any]:
+        """The answer when no device can be chosen; nothing was run on one."""
+        return {
+            "status": "error",
+            "reason": problem.reason,
+            "error": str(problem),
+            "requested_interface": interface,
+            "guidance": (
+                "Use diagnostics(action='interfaces') to see the interfaces, or "
+                "pass the exact device name."
+            ),
+        }
+
     async def start_capture(
         self,
         interface: str = "wan",
@@ -309,92 +449,30 @@ class PacketCaptureTool2:
         - mode: 'raw' (default) streams pcap data; 'text' streams human-readable tcpdump output (-nnevvvi).
         Always resolves logical interface names to OS device names. Returns error if resolution fails.
         """
-        import logging
-
-        from opnsense_mcp.tools.interface_list import InterfaceListTool
+        # These become part of the script as they are. None and 0 mean "not given".
+        if not all(_is_number(n) for n in (duration or 0, count or 0, preview_bytes)):
+            return {
+                "status": "error",
+                "error": "duration, count and preview_bytes must be numbers",
+            }
+        problem = _filter_problem(filter_expr)
+        if problem:
+            return problem
+        filter_expr = (filter_expr or "").strip()
 
         requested_iface = interface
-        resolved_iface = interface
-
-        # Try to resolve interface name using InterfaceListTool
         try:
-            ilt = InterfaceListTool(self.client)
-            result = await ilt.execute({"resolve": interface})
-            if result.get("resolved_device"):
-                resolved_iface = result["resolved_device"]
-                logging.getLogger(__name__).info(
-                    "Resolved the interface to %s", resolved_iface
-                )
-            else:
-                # If resolution failed, try to use the interface name directly
-                # Check if it's already a valid device name
-                iface_list = (await ilt.execute({})).get("interfaces", {})
-                if interface in iface_list:
-                    resolved_iface = interface
-                    logging.getLogger(__name__).info(
-                        "Using the interface as given, it exists"
-                    )
-                else:
-                    # Try common mappings
-                    common_mappings = {
-                        "wan": "ax1",
-                        "lan": "ax0_vlan2",
-                        "wifi": "ax0_vlan81",
-                        "guest": "ax0_vlan4",
-                        "lab": "ax0_vlan3",
-                        "mgmt": "igb3",
-                    }
-                    if interface.lower() in common_mappings:
-                        resolved_iface = common_mappings[interface.lower()]
-                        logging.getLogger(__name__).info(
-                            "Mapped the interface to %s", resolved_iface
-                        )
-                    else:
-                        # Last resort: assume it's already a device name
-                        resolved_iface = interface
-                        logging.getLogger(__name__).warning(
-                            "Could not resolve the interface, using it as given"
-                        )
-        except Exception as e:
-            logging.getLogger(__name__).warning(
-                "Failed to resolve the interface: %s", e
-            )
-            # Fallback to common mappings
-            common_mappings = {
-                "wan": "ax1",
-                "lan": "ax0_vlan2",
-                "wifi": "ax0_vlan81",
-                "guest": "ax0_vlan4",
-                "lab": "ax0_vlan3",
-                "mgmt": "igb3",
-            }
-            if interface.lower() in common_mappings:
-                resolved_iface = common_mappings[interface.lower()]
-            else:
-                resolved_iface = interface
+            resolved_iface = await self._resolve_device(interface)
+        except NoDeviceError as problem:
+            return self._unresolved(interface, problem)
 
         safe_iface = shlex.quote(resolved_iface)
 
         count_arg = ["-c", str(count)] if count else []
-        filter_arg = [shlex.quote(filter_expr.strip())] if filter_expr.strip() else []
+        filter_arg = ["--", shlex.quote(filter_expr)] if filter_expr else []
 
-        def build_cmd(cmd_parts: list[str]) -> str:
-            """Join command parts and wrap for /bin/sh -c with proper quoting."""
-            inner = " ".join(p for p in cmd_parts if p)
-            return f"/bin/sh -c {shlex.quote(inner)}"
-
-        def _wait_and_read(
-            stdout: Any, stderr: Any, wait_seconds: int
-        ) -> tuple[bytes, str]:
-            """Wait for remote tcpdump to finish, then read stdout/stderr."""
-            channel = stdout.channel
-            channel.settimeout(max(wait_seconds + 10, 15))
-            channel.recv_exit_status()
-            out = stdout.read(preview_bytes)
-            err = stderr.read().decode(errors="replace")
-            return out, err
-
-        wait_seconds = duration if duration else (5 if count else 30)
+        # tcpdump stops after `duration`, or after 5 seconds without one.
+        wait_seconds = max((duration or 5) + 10, 15)
 
         if mode == "raw":
             # Raw pcap output (binary/hex preview)
@@ -444,12 +522,11 @@ class PacketCaptureTool2:
                     "-w",
                     "-",
                 ] + filter_arg
-            cmd = build_cmd(cmd_parts)
+            cmd = " ".join(cmd_parts)
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                pcap_data, err = _wait_and_read(stdout, stderr, wait_seconds)
-                client.close()
+                pcap_data, err, _status = self._run_remote(
+                    cmd, wait_seconds, preview_bytes
+                )
                 return {
                     "status": "success",
                     "mode": "raw",
@@ -520,13 +597,12 @@ class PacketCaptureTool2:
                     "-i",
                     safe_iface,
                 ] + filter_arg
-            cmd = build_cmd(cmd_parts)
+            cmd = " ".join(cmd_parts)
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                raw_out, err = _wait_and_read(stdout, stderr, wait_seconds)
+                raw_out, err, _status = self._run_remote(
+                    cmd, wait_seconds, preview_bytes
+                )
                 text_out = raw_out.decode(errors="replace")
-                client.close()
                 flows = []
                 for line in text_out.splitlines():
                     if " > " in line:
@@ -569,11 +645,7 @@ class PacketCaptureTool2:
         # Full remote path is unique enough; do not match bare ``tcpdump -i``.
         cmd = f"sudo pkill -f {shlex.quote(self.capture_file)}"
         try:
-            client = self._get_client()
-            _stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — path quoted
-            exit_status = stdout.channel.recv_exit_status()
-            err = stderr.read().decode(errors="replace")
-            client.close()
+            _out, err, exit_status = self._run_remote(cmd)
             if exit_status != 0:
                 return {
                     "status": "error",
@@ -614,10 +686,15 @@ class PacketCaptureTool2:
             return {"status": "error", "error": str(exc)}
         try:
             client = self._get_client()
-            sftp = client.open_sftp()
-            sftp.get(self.capture_file, local_path)
-            sftp.close()
-            client.close()
+            try:
+                with ssh_deadline(client, SSH_READ_TIMEOUT):
+                    sftp = client.open_sftp()
+                # The download may take longer, but not without any progress.
+                sftp.get_channel().settimeout(SSH_READ_TIMEOUT)
+                sftp.get(self.capture_file, local_path)
+                sftp.close()
+            finally:
+                client.close()
             return {
                 "status": "success",
                 "local_file": local_path,
@@ -634,6 +711,12 @@ class PacketCaptureTool2:
     async def execute(self, params: dict[str, Any]) -> dict[str, Any]:
         """Execute packet capture operations with automatic error detection and correction."""
         action = params.get("action", "start")
+        if action not in ACTIONS:
+            return {
+                "status": "error",
+                "error": f"Unknown action: {action}",
+                "guidance": f"Valid actions are: {', '.join(ACTIONS)}",
+            }
 
         logger.debug("Packet capture execute called with %d params", len(params))
 
@@ -647,6 +730,7 @@ class PacketCaptureTool2:
             interface = params.get("interface", "wan")
             duration = params.get("duration", 30)
             count = params.get("count")
+            preview_bytes = params.get("preview_bytes")
             mode = params.get(
                 "mode", "text"
             )  # Default to text mode for better user experience
@@ -657,7 +741,7 @@ class PacketCaptureTool2:
             logger.debug("Packet capture duration type=%s", type(duration))
 
             # Validate duration
-            if duration <= 0 or duration > 3600:
+            if not _is_number(duration) or duration <= 0 or duration > 3600:
                 logger.debug("Duration validation failed")
                 return {
                     "status": "error",
@@ -666,12 +750,34 @@ class PacketCaptureTool2:
                 }
 
             # Validate count if provided
-            if count is not None and (count <= 0 or count > 10000):
+            if count is not None and (
+                not _is_number(count)
+                or count != int(count)
+                or count <= 0
+                or count > 10000
+            ):
                 return {
                     "status": "error",
                     "error": f"Invalid count: {count}. Must be between 1 and 10000 packets.",
                     "guidance": "Try a count between 50-1000 packets for best results.",
                 }
+
+            if preview_bytes is None:
+                preview_bytes = 1000
+            if (
+                not _is_number(preview_bytes)
+                or preview_bytes != int(preview_bytes)
+                or not 0 <= preview_bytes <= MAX_PREVIEW_BYTES
+            ):
+                return {
+                    "status": "error",
+                    "error": f"Invalid preview_bytes: {preview_bytes}. Must be a "
+                    f"whole number from 0 to {MAX_PREVIEW_BYTES}.",
+                }
+
+            problem = _filter_problem(params.get("filter"))
+            if problem:
+                return problem
 
             # Validate mode
             if mode not in ["raw", "text"]:
@@ -716,42 +822,17 @@ class PacketCaptureTool2:
 
             # Test tcpdump availability
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command("which tcpdump")  # nosec B601 — static command
-                if stdout.read().decode().strip() == "":
-                    client.close()
+                out, _err, _status = self._run_remote("which tcpdump")
+                if not out.strip():
                     return {
                         "status": "error",
                         "error": "tcpdump not found on the firewall.",
                         "guidance": "tcpdump may not be installed. Try installing it via the OPNsense package manager.",
                     }
-                client.close()
             except Exception as e:
                 return {
                     "status": "error",
                     "error": f"Failed to check tcpdump availability: {str(e)}",
-                    "guidance": "There may be an SSH or permission issue.",
-                }
-
-            # Test interface availability
-            try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(
-                    f"ifconfig {shlex.quote(interface)}"
-                )  # nosec B601 — inputs sanitized via shlex.quote
-                ifconfig_err = stderr.read().decode()
-                if "not found" in ifconfig_err or "No such interface" in ifconfig_err:
-                    client.close()
-                    return {
-                        "status": "error",
-                        "error": f"Interface '{interface}' not found.",
-                        "guidance": "Available interfaces: wan, lan, wifi, guest, lab, mgmt, or specific device names like ax1, ax0_vlan81. Try diagnostics(action='interfaces') to see all available interfaces.",
-                    }
-                client.close()
-            except Exception as e:
-                return {
-                    "status": "error",
-                    "error": f"Failed to check interface '{interface}': {str(e)}",
                     "guidance": "There may be an SSH or permission issue.",
                 }
 
@@ -760,9 +841,9 @@ class PacketCaptureTool2:
                 interface,
                 params.get("filter", ""),
                 duration,
-                count,
+                None if count is None else int(count),
                 stream,
-                params.get("preview_bytes", 1000),
+                int(preview_bytes),
                 mode,
             )
 
@@ -770,11 +851,8 @@ class PacketCaptureTool2:
             # Run a simple SSH command for debugging
             cmd = "ls /tmp"
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                out = stdout.read().decode(errors="replace")
-                err = stderr.read().decode(errors="replace")
-                client.close()
+                raw_out, err, _status = self._run_remote(cmd)
+                out = raw_out.decode(errors="replace")
                 return {
                     "status": "success",
                     "command": cmd,
@@ -793,11 +871,8 @@ class PacketCaptureTool2:
             # Test tcpdump availability and basic functionality
             cmd = "which tcpdump && tcpdump --version | head -1"
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                out = stdout.read().decode(errors="replace")
-                err = stderr.read().decode(errors="replace")
-                client.close()
+                raw_out, err, _status = self._run_remote(cmd)
+                out = raw_out.decode(errors="replace")
                 if not out.strip():
                     return {
                         "status": "error",
@@ -820,47 +895,50 @@ class PacketCaptureTool2:
 
         elif action == "test_interface":
             # Test interface availability directly
-            interface = params.get("interface", "ax1")
-            cmd = f"ifconfig {interface}"
+            interface = params.get("interface", "wan")
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                out = stdout.read().decode(errors="replace")
-                err = stderr.read().decode(errors="replace")
-                client.close()
-                if "not found" in err or "No such interface" in err:
-                    return {
-                        "status": "error",
-                        "error": f"Interface '{interface}' not found",
-                        "guidance": "Use diagnostics(action='interfaces') to see available interfaces, or try common names like 'wan', 'lan', 'wifi'.",
-                    }
-                return {
-                    "status": "success",
-                    "command": cmd,
-                    "stdout": out,
-                    "stderr": err,
-                }
+                device = await self._resolve_device(interface)
+            except NoDeviceError as problem:
+                return self._unresolved(interface, problem)
+            cmd = f"ifconfig {shlex.quote(device)}"
+            answer = {
+                "requested_interface": interface,
+                "resolved_interface": device,
+                "command": cmd,
+            }
+            try:
+                raw_out, err, exit_status = self._run_remote(cmd)
             except Exception as e:
                 return {
                     "status": "error",
+                    "reason": "command_failed",
                     "error": str(e),
-                    "command": cmd,
+                    **answer,
                     "guidance": "Failed to test interface. Check SSH connectivity and permissions.",
                 }
+            if exit_status != 0:
+                # FreeBSD's ifconfig exits 1 for every failure; only the text
+                # says that the device is gone.
+                gone = "does not exist" in err
+                return {
+                    "status": "error",
+                    "reason": "not_found" if gone else "command_failed",
+                    "error": f"ifconfig failed with exit {exit_status}: {err.strip()}",
+                    **answer,
+                    "exit_status": exit_status,
+                }
+            return {
+                "status": "success",
+                **answer,
+                "stdout": raw_out.decode(errors="replace"),
+                "stderr": err,
+            }
 
         elif action == "stop":
             return self.stop_capture()
 
-        elif action == "fetch":
-            local_path = params.get("local_path")
-            return self.fetch_pcap(local_path)
-
-        else:
-            return {
-                "status": "error",
-                "error": f"Unknown action: {action}",
-                "guidance": "Valid actions are: 'start', 'stop', 'fetch', 'test', 'test_tcpdump', 'test_interface', 'diagnose'",
-            }
+        # The only action left is "fetch".
+        return self.fetch_pcap(params.get("local_path"))
 
     async def _diagnose_and_fix(self) -> dict[str, Any]:
         """Comprehensive diagnostics and automatic fixing."""

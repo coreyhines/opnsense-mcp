@@ -96,7 +96,7 @@ def _tool(
     )
 
     class _Ssh:
-        def execute_command(self, command: str) -> dict[str, Any]:
+        def execute_command(self, command: str, _seconds: float) -> dict[str, Any]:
             commands.append(command)
             return (
                 results.pop(0)

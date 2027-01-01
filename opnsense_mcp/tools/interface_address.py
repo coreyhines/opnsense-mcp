@@ -44,7 +44,7 @@ import logging
 import shlex
 from typing import Any
 
-from opnsense_mcp.utils.ssh_client import OPNsenseSSHClient
+from opnsense_mcp.utils.ssh_client import OPNsenseSSHClient, has_control_characters
 
 logger = logging.getLogger(__name__)
 
@@ -58,6 +58,9 @@ API_ADDRESS_FIELDS = ("ipaddr", "ipaddrv6", "type4", "type6")
 # name in a world-writable directory is something another local user can
 # pre-create or symlink, and the file briefly holds the configuration change.
 REMOTE_TEMPLATE = "opnsense-mcp-setaddr.XXXXXXXX"
+
+# Applying an address reconfigures the interface and can restart services on it.
+WRITE_TIMEOUT = 60
 
 # A fixed constant. Values arrive through the environment, so nothing the
 # caller supplies is ever part of the program text.
@@ -153,7 +156,7 @@ class SetInterfaceAddressTool:
         self._ssh = OPNsenseSSHClient(client)
 
     def _run(self, command: str) -> dict[str, Any]:
-        return self._ssh.execute_command(command)
+        return self._ssh.execute_command(command, WRITE_TIMEOUT)
 
     async def _api_can_do_this(self) -> bool:
         """Has the model gained address fields since 26.7?"""
@@ -178,6 +181,25 @@ class SetInterfaceAddressTool:
 
         interface = (params.get("interface") or "").strip()
         raw_address = (params.get("address") or "").strip()
+        reason = params.get("reason")
+        if reason is None:
+            reason = ""
+        if not isinstance(reason, str) or has_control_characters(reason):
+            return {
+                "status": "error",
+                "error": "reason must be text without a line break, tab or other "
+                "control character",
+            }
+        raw_bits = params.get("subnet_bits")
+        try:
+            bits = int(raw_bits)
+            whole = not isinstance(raw_bits, bool) and (
+                not isinstance(raw_bits, float) or raw_bits == bits
+            )
+        except (TypeError, ValueError, OverflowError):
+            whole = False
+        if not whole:
+            return {"status": "error", "error": "subnet_bits must be a whole number"}
 
         try:
             if await self._api_can_do_this():
@@ -222,10 +244,6 @@ class SetInterfaceAddressTool:
                     ),
                 }
 
-            try:
-                bits = int(params.get("subnet_bits"))
-            except (TypeError, ValueError):
-                return {"status": "error", "error": "subnet_bits must be a number"}
             limit = 32 if address.version == 4 else 128
             # A /0 is syntactically fine and operationally never what was meant:
             # it claims the entire address space on the interface.
@@ -243,17 +261,14 @@ class SetInterfaceAddressTool:
 
         field = "ipaddr" if address.version == 4 else "ipaddrv6"
         bits_field = "subnet" if address.version == 4 else "subnetv6"
-        reason = params.get("reason") or f"mcp: set {interface} to {address}/{bits}"
+        reason = reason or f"mcp: set {interface} to {address}/{bits}"
 
         blob = base64.b64encode(PHP_SCRIPT.encode()).decode()
         remote = ""
         try:
             made = self._run(
-                "/bin/sh -c "
-                + shlex.quote(
-                    f"f=$(mktemp -t {REMOTE_TEMPLATE}) && "
-                    f'echo {blob} | b64decode -r > "$f" && echo "$f"'
-                )
+                f"f=$(mktemp -t {REMOTE_TEMPLATE}) && "
+                f'echo {blob} | b64decode -r > "$f" && echo "$f"'
             )
             remote = str(made.get("stdout", "")).strip().splitlines()[-1:] or [""]
             remote = remote[0].strip()
@@ -274,9 +289,7 @@ class SetInterfaceAddressTool:
                     ("MCP_REASON", reason),
                 )
             )
-            run = self._run(
-                f"/bin/sh -c {shlex.quote(f'sudo /usr/bin/env {env} php {shlex.quote(remote)} 2>&1')}"
-            )
+            run = self._run(f"sudo /usr/bin/env {env} php {shlex.quote(remote)} 2>&1")
 
             # interface_configure() throws after applying the address, so the
             # exit code is not evidence either way. Read the interface instead.
@@ -284,8 +297,7 @@ class SetInterfaceAddressTool:
             # -f ...:cidr prints "inet 198.51.100.1/32" rather than a netmask in
             # hex, so the prefix can be compared rather than ignored.
             check = self._run(
-                "/bin/sh -c "
-                + shlex.quote(f"ifconfig -f inet:cidr,inet6:cidr {device} 2>&1")
+                f"ifconfig -f inet:cidr,inet6:cidr {shlex.quote(device)} 2>&1"
             )
             if not check.get("success", True):
                 return {
@@ -305,7 +317,7 @@ class SetInterfaceAddressTool:
             return {"status": "error", "error": str(exc)}
         finally:
             if remote:
-                self._run(f"/bin/sh -c {shlex.quote(f'rm -f {shlex.quote(remote)}')}")
+                self._run(f"rm -f {shlex.quote(remote)}")
 
         if not verified:
             return {

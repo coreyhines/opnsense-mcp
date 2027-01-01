@@ -2,43 +2,31 @@
 
 from __future__ import annotations
 
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 from opnsense_mcp.tools.packet_capture import PacketCaptureTool2
+from tests.fake_ssh import FakeSsh
 
 
-class _FakeChannel:
+class _Ssh(FakeSsh):
     def __init__(self, exit_status: int) -> None:
-        self._exit_status = exit_status
+        super().__init__()
+        self.exit_status = exit_status
 
-    def recv_exit_status(self) -> int:
-        return self._exit_status
-
-
-class _FakeStdout:
-    def __init__(self, exit_status: int) -> None:
-        self.channel = _FakeChannel(exit_status)
-
-    def read(self) -> bytes:
-        return b""
-
-
-class _FakeStderr:
-    def read(self) -> bytes:
-        return b""
+    def answer(self, script: str) -> tuple[bytes, bytes, int]:
+        del script
+        return b"", b"", self.exit_status
 
 
 def test_stop_capture_scopes_pkill_to_tool_capture_file() -> None:
     """A bare ``tcpdump -i`` pattern kills every capture on the firewall."""
     tool = PacketCaptureTool2()
-    client = MagicMock()
-    client.exec_command.return_value = (MagicMock(), _FakeStdout(0), _FakeStderr())
-    client.close = MagicMock()
+    client = _Ssh(0)
 
     with patch.object(tool, "_get_client", return_value=client):
         result = tool.stop_capture()
 
-    cmd = client.exec_command.call_args[0][0]
+    (cmd,) = client.commands
     assert "mcp_capture.pcap" in cmd
     assert "tcpdump -i" not in cmd
     assert result["status"] == "success"
@@ -48,9 +36,7 @@ def test_stop_capture_scopes_pkill_to_tool_capture_file() -> None:
 def test_stop_capture_reports_not_stopped_when_pkill_matches_nothing() -> None:
     """pkill exit 1 means no tool-owned process; do not claim success."""
     tool = PacketCaptureTool2()
-    client = MagicMock()
-    client.exec_command.return_value = (MagicMock(), _FakeStdout(1), _FakeStderr())
-    client.close = MagicMock()
+    client = _Ssh(1)
 
     with patch.object(tool, "_get_client", return_value=client):
         result = tool.stop_capture()

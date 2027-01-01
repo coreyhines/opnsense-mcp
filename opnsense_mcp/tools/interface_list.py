@@ -1,11 +1,65 @@
 """Interface list management tool for OPNsense."""
 
-import logging
-from typing import Any
+from __future__ import annotations
 
-from opnsense_mcp.utils.api import OPNsenseClient
+import logging
+from typing import TYPE_CHECKING, Any
+
+if TYPE_CHECKING:
+    from collections.abc import Iterable
+
+    from opnsense_mcp.utils.api import OPNsenseClient
 
 logger = logging.getLogger(__name__)
+
+
+class InterfaceNameError(ValueError):
+    """An interface name that matches, but not one single device."""
+
+    def __init__(self, message: str, devices: list[str]) -> None:
+        """Keep the devices, so that a caller can show the choice."""
+        super().__init__(message)
+        self.devices = devices
+
+
+def match_interface(name: str, entries: Iterable[dict[str, Any]]) -> str | None:
+    """Find the one device that an interface name means, or None.
+
+    An exact device name wins, then the identifier, then the description, the
+    last two in any case. Nothing makes descriptions unique, and a description
+    can even be another interface's device name.
+
+    Raises:
+        InterfaceNameError: If several devices match, or the match has none.
+
+    """
+    wanted = name.strip().lower()
+    if not wanted:
+        return None
+    rows = list(entries)
+    if any(row.get("device") == name for row in rows):
+        return name
+    for field in ("identifier", "description"):
+        matches = [
+            row for row in rows if str(row.get(field) or "").strip().lower() == wanted
+        ]
+        if not matches:
+            continue
+        devices = sorted({str(row.get("device") or "") for row in matches} - {""})
+        if len(devices) > 1:
+            raise InterfaceNameError(
+                f"Interface {name!r} is the {field} of several devices: "
+                f"{', '.join(devices)}. Give the device name.",
+                devices,
+            )
+        if not devices or not all(row.get("device") for row in matches):
+            raise InterfaceNameError(
+                f"Interface {name!r} is known, but the interface list gives no "
+                "device for it",
+                devices,
+            )
+        return devices[0]
+    return None
 
 
 class InterfaceListTool:
@@ -37,48 +91,6 @@ class InterfaceListTool:
 
         """
         self.client = client
-
-    async def resolve_logical_name(
-        self, logical_name: str, interfaces: dict
-    ) -> str | None:
-        """
-        Resolve a logical interface name (e.g., 'WAN') to the real device name (e.g., 'ax1').
-        Matches against 'identifier' and 'description' fields (case-insensitive), preferring enabled interfaces.
-        Returns the device name or None if not found.
-        """
-        import logging
-
-        logical_lc = logical_name.lower()
-        logger = logging.getLogger(__name__)
-        debug_lines = []
-        debug_lines.append("[DEBUG] Resolving a logical name against interfaces:")
-        for k, v in interfaces.items():
-            debug_lines.append(
-                f"[DEBUG] Interface key: {k}, identifier: {v.get('identifier')}, description: {v.get('description')}, enabled: {v.get('enabled')}, device: {v.get('device')}, name: {v.get('name')}"
-            )
-        logger.debug("\n".join(debug_lines))
-        # Prefer enabled interfaces
-        candidates = [v for v in interfaces.values() if v.get("enabled")]
-        # Match identifier
-        for iface in candidates:
-            if iface.get("identifier", "").lower() == logical_lc:
-                logger.debug("Matched by identifier: %s", iface)
-                return iface.get("device") or iface.get("name")
-        # Match description
-        for iface in candidates:
-            if iface.get("description", "").lower() == logical_lc:
-                logger.debug("Matched by description: %s", iface)
-                return iface.get("device") or iface.get("name")
-        # Fallback: match in all interfaces
-        for iface in interfaces.values():
-            if iface.get("identifier", "").lower() == logical_lc:
-                logger.debug("Fallback matched by identifier: %s", iface)
-                return iface.get("device") or iface.get("name")
-            if iface.get("description", "").lower() == logical_lc:
-                logger.debug("Fallback matched by description: %s", iface)
-                return iface.get("device") or iface.get("name")
-        logger.debug("No match found for the logical name")
-        return None
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """
@@ -138,8 +150,15 @@ class InterfaceListTool:
                 result["warning"] = warning
             # If 'resolve' param is set, resolve logical name
             if params and "resolve" in params:
-                resolved = await self.resolve_logical_name(params["resolve"], merged)
-                result["resolved_device"] = resolved
+                result["resolved_device"] = None
+                try:
+                    result["resolved_device"] = match_interface(
+                        params["resolve"], merged.values()
+                    )
+                except InterfaceNameError as exc:
+                    result["status"] = "error"
+                    result["error"] = str(exc)
+                    result["matching_devices"] = exc.devices
             return result
         except Exception as e:
             logger.exception("Failed to get interface list")

@@ -18,9 +18,6 @@ import opnsense_mcp.tools as tools_pkg
 
 GOLDEN = Path(__file__).parent / "fixtures" / "tool_surface.json"
 
-# Tools that legitimately take no client, so a registry cannot assume one.
-NO_CLIENT_TOOLS = {"packet_capture"}
-
 
 def _is_tool_class(class_name: str) -> bool:
     """Match tool classes, including suffixed variants such as PacketCaptureTool2."""

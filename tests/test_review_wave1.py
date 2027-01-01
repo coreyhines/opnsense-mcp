@@ -59,7 +59,7 @@ def _addr_tool(ssh_results: list[dict[str, Any]]) -> SetInterfaceAddressTool:
     )
 
     class _Ssh:
-        def execute_command(self, command: str) -> dict[str, Any]:
+        def execute_command(self, command: str, _seconds: float) -> dict[str, Any]:
             return (
                 ssh_results.pop(0)
                 if ssh_results

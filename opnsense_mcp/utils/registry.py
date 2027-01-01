@@ -287,9 +287,6 @@ TOOL_CLASSES: tuple[type, ...] = (
     ToggleFwRuleTool,
 )
 
-# Tools constructed without a client.
-_NO_CLIENT: frozenset[str] = frozenset({"packet_capture"})
-
 
 def build_tools(client: Any, extra: dict[str, Any] | None = None) -> dict[str, Any]:
     """Instantiate every registered tool, keyed by tool name.
@@ -299,8 +296,7 @@ def build_tools(client: Any, extra: dict[str, Any] | None = None) -> dict[str, A
     """
     tools: dict[str, Any] = {}
     for cls in TOOL_CLASSES:
-        name = cls.name
-        tools[name] = cls() if name in _NO_CLIENT else cls(client)
+        tools[cls.name] = cls(client)
     if extra:
         tools.update(extra)
     return tools

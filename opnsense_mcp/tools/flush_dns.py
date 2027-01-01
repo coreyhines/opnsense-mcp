@@ -59,7 +59,7 @@ class FlushDnsTool:
 
     def _validate_hostname(self, hostname: str) -> str | None:
         host = hostname.strip().rstrip(".")
-        if not host or not _HOSTNAME_RE.match(host):
+        if not host or not _HOSTNAME_RE.fullmatch(host):
             return None
         return host
 
