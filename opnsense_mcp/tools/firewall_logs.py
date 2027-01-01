@@ -4,6 +4,7 @@
 import logging
 from typing import Any
 
+from opnsense_mcp.tools.interface_list import InterfaceNameError, match_interface
 from opnsense_mcp.utils.api import FirewallLogsFetchError, OPNsenseClient
 from opnsense_mcp.utils.firewall_log_normalize import (
     normalize_log_dict,
@@ -35,6 +36,23 @@ def _overfetch_window(limit: int | None) -> int | None:
         max(limit * FILTER_OVERFETCH_FACTOR, FILTER_OVERFETCH_MIN),
         FILTER_OVERFETCH_MAX,
     )
+
+
+def _port_filter(name: str, value: Any) -> int | None:
+    """Port number to filter on, or None when the caller gave none.
+
+    A port that was dropped as unreadable would return unfiltered rows.
+    """
+    if value is None or value == "":
+        return None
+    if isinstance(value, float) and value.is_integer():
+        value = int(value)
+    port = parse_int(value)
+    if port is None or not 0 <= port <= 65535:
+        raise FirewallLogsFetchError(
+            f"{name} must be a port number from 0 to 65535, got {value!r}"
+        )
+    return port
 
 
 class FirewallLogsTool:
@@ -89,8 +107,8 @@ class FirewallLogsTool:
                 logger.warning("No client available")
                 raise FirewallLogsFetchError("No client available")
 
-            filter_src_port = parse_int(src_port)
-            filter_dst_port = parse_int(dst_port)
+            filter_src_port = _port_filter("src_port", src_port)
+            filter_dst_port = _port_filter("dst_port", dst_port)
             filters_active = any(
                 (
                     src_ip,
@@ -108,9 +126,7 @@ class FirewallLogsTool:
             fetch_limit = _overfetch_window(limit) if filters_active else limit
 
             logs = await self.client.get_firewall_logs(limit=fetch_limit)
-            wanted_devices = (
-                await self._devices_for(interface, logs) if interface else set()
-            )
+            device = await self._device_for(interface, logs) if interface else None
 
             def match(log: dict[str, Any]) -> bool:
                 norm = normalize_log_dict(log)
@@ -135,7 +151,7 @@ class FirewallLogsTool:
                     and norm.get("dst_port") != filter_dst_port
                 ):
                     return False
-                return not (interface and norm.get("interface") not in wanted_devices)
+                return device is None or norm.get("interface") == device
 
         except FirewallLogsFetchError:
             raise
@@ -148,21 +164,21 @@ class FirewallLogsTool:
                 matched = matched[:limit]
             return matched
 
-    async def _devices_for(
+    async def _device_for(
         self: "FirewallLogsTool", name: str, logs: list[dict[str, Any]]
-    ) -> set[str]:
-        """Device names a caller's interface name can mean.
+    ) -> str:
+        """Device name that a caller's interface name means.
 
         filterlog rows carry the device (`vtnet0`, `vlan01`), while callers say
         `wan`, `opt3` or a description such as `VLAN3LAB`. Comparing the two
-        unchanged made `interface="wan"` match nothing. The name is kept as-is
-        too, so passing a device still works.
+        unchanged made `interface="wan"` match nothing. A name that some row
+        carries is a device, whether or not the overview can be read.
 
-        With the overview unread, only a name that some row carries is known to
-        be a device. Any other name raises: an empty answer would claim that
-        the interface logged nothing.
+        Any name that does not mean one device raises: an empty answer would
+        claim that the interface logged nothing.
         """
-        devices = {name}
+        if any(normalize_log_dict(log).get("interface") == name for log in logs):
+            return name
         problem = "the overview lists no interfaces"
         overview: Any = None
         try:
@@ -175,24 +191,22 @@ class FirewallLogsTool:
         entries = [
             entry
             for entry in (overview if isinstance(overview, list) else [])
-            if isinstance(entry, dict) and entry.get("device")
+            if isinstance(entry, dict)
         ]
-        if not entries:
-            if any(normalize_log_dict(log).get("interface") == name for log in logs):
-                return devices
+        if not any(entry.get("device") for entry in entries):
             raise FirewallLogsFetchError(
                 f"The interface list could not be read, so {name!r} cannot be "
                 f"matched to a device: {problem}"
             )
-        wanted = name.strip().lower()
-        for entry in entries:
-            names = {
-                str(entry.get("identifier") or "").lower(),
-                str(entry.get("description") or "").lower(),
-            }
-            if wanted in names - {""}:
-                devices.add(str(entry["device"]))
-        return devices
+        try:
+            device = match_interface(name, entries)
+        except InterfaceNameError as exc:
+            raise FirewallLogsFetchError(str(exc)) from exc
+        if device is None:
+            raise FirewallLogsFetchError(
+                f"Interface {name!r} is not in the interface list"
+            )
+        return device
 
     async def get_logs(
         self: "FirewallLogsTool", *args: object, **kwargs: object
@@ -425,14 +439,18 @@ class FirewallLogsTool:
                 "status": "success",
                 "total_retrieved": len(logs),
                 "filters_applied": {
-                    "limit": limit,
-                    "src_ip": src_ip,
-                    "dst_ip": dst_ip,
-                    "protocol": protocol,
-                    "action": action,
-                    "src_port": src_port,
-                    "dst_port": dst_port,
-                    "interface": interface,
+                    name: value
+                    for name, value in (
+                        ("limit", limit),
+                        ("src_ip", src_ip),
+                        ("dst_ip", dst_ip),
+                        ("protocol", protocol),
+                        ("action", action),
+                        ("src_port", _port_filter("src_port", src_port)),
+                        ("dst_port", _port_filter("dst_port", dst_port)),
+                        ("interface", interface),
+                    )
+                    if value not in (None, "")
                 },
             }
 

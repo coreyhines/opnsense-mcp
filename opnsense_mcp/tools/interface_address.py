@@ -285,7 +285,9 @@ class SetInterfaceAddressTool:
             # hex, so the prefix can be compared rather than ignored.
             check = self._run(
                 "/bin/sh -c "
-                + shlex.quote(f"ifconfig -f inet:cidr,inet6:cidr {device} 2>&1")
+                + shlex.quote(
+                    f"ifconfig -f inet:cidr,inet6:cidr {shlex.quote(device)} 2>&1"
+                )
             )
             if not check.get("success", True):
                 return {

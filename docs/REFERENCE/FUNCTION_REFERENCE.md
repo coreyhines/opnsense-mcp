@@ -212,7 +212,7 @@ rmfw_rule rule_uuid="12345678-1234-1234-1234-123456789abc"
 - `protocol` (optional): Filter by protocol (tcp, udp, icmp)
 - `src_port` (optional): Filter by source port
 - `dst_port` (optional): Filter by destination port
-- `interface` (optional): Filter by firewall log interface
+- `interface` (optional): Exact device name, identifier or description, in that order. An unknown or shared name is an error
 - `include_rules` (optional): Correlate top log rules to configured rules (default: false)
 - `summary_only` (optional): Return analysis without full log rows (default: false)
 
@@ -287,8 +287,8 @@ pf_statistics
 
 **Parameters**:
 - `action` (optional): start, stop, fetch, or diagnose (default: "start")
-- `interface` (optional): Interface to capture on (default: "wan"): an identifier, a description or an exact device name. It is an error when the firewall cannot confirm the name
-- `filter` (optional): BPF filter expression for packet filtering
+- `interface` (optional): Interface to capture on (default: "wan"): an exact device name, an identifier or a description, in that order. An unknown or shared name is an error
+- `filter` (optional): BPF filter expression for packet filtering; it must not start with `-`
 - `duration` (optional): Duration in seconds (default: 30)
 - `count` (optional): Packet count limit
 - `stream` (optional): Stream packet data to chat (default: true)

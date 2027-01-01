@@ -26,7 +26,6 @@ class Ssh:
         self.commands.append(command)
         out = io.BytesIO(b"igb0\n")
         out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            settimeout=lambda _seconds: None,
             status_event=SimpleNamespace(wait=lambda _seconds: True),
             recv_exit_status=lambda: 0,
         )

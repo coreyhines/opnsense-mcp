@@ -22,7 +22,6 @@ import pytest
 
 from tests.tool_surface import (
     GOLDEN,
-    NO_CLIENT_TOOLS,
     classes_missing_metadata,
     current_surface,
     discover_all_tool_classes,
@@ -117,12 +116,11 @@ def test_every_tool_class_is_discovered() -> None:
 
 
 def test_every_tool_is_constructible() -> None:
-    """A generic registry builds these uniformly, so each must accept a client,
-    or be listed as one that does not take one."""
+    """A generic registry builds these uniformly, so each must accept a client."""
     failures = []
     for name, cls in sorted(discover_tool_classes().items()):
         try:
-            cls() if name in NO_CLIENT_TOOLS else cls(None)
+            cls(None)
         except Exception as exc:  # noqa: BLE001 - reporting, not handling
             failures.append(f"{name}: {type(exc).__name__}: {exc}")
 

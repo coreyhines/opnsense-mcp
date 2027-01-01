@@ -65,8 +65,65 @@ async def test_identifier_description_or_device_select_the_device_rows(
 
 
 @pytest.mark.asyncio
-async def test_an_unknown_name_matches_nothing() -> None:
-    assert await _tool().get_firewall_logs(limit=50, interface="nosuch") == []
+@pytest.mark.parametrize("asked", ["nosuch", "AX1", "Unassigned Interface!"])
+async def test_an_unknown_name_is_an_error(asked: str) -> None:
+    result = await GetLogsTool(client=_tool().client).execute({"interface": asked})
+    assert result["status"] == "error"
+    assert result["logs"] == []
+
+
+@pytest.mark.asyncio
+async def test_a_known_interface_without_rows_is_still_success() -> None:
+    result = await GetLogsTool(client=_tool().client).execute({"interface": "igb0"})
+    assert result["status"] == "success"
+    assert result["logs"] == []
+
+
+def _entry(device: str, identifier: str, description: str) -> dict[str, str]:
+    return {"device": device, "identifier": identifier, "description": description}
+
+
+@pytest.mark.asyncio
+async def test_device_beats_identifier_beats_description() -> None:
+    tool = _tool(
+        [_entry("vlan01", "wan", "ax1"), _entry("ax1", "opt1", "wan")],
+    )
+    for asked, device in (("ax1", "ax1"), ("wan", "vlan01")):
+        logs = await tool.get_firewall_logs(limit=50, interface=asked)
+        assert {row["interface"] for row in logs} == {device}
+
+
+@pytest.mark.asyncio
+async def test_a_shared_description_is_an_error_that_lists_the_devices() -> None:
+    client = _tool(
+        [_entry("vlan01", "opt1", "Servers"), _entry("ax1", "opt2", "servers")]
+    ).client
+    result = await GetLogsTool(client=client).execute({"interface": "Servers"})
+    assert result["status"] == "error"
+    assert "ax1, vlan01" in result["error"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["src_port", "dst_port"])
+@pytest.mark.parametrize("port", ["https", "44x", "443.5", 443.5, -1, 65536, True, []])
+async def test_a_port_that_is_no_number_is_an_error(name: str, port: Any) -> None:
+    """It used to be dropped, and every row came back as a match."""
+    result = await GetLogsTool(client=_tool().client).execute({name: port})
+    assert result["status"] == "error"
+    assert result["logs"] == []
+
+
+@pytest.mark.asyncio
+async def test_filters_applied_names_only_what_was_applied() -> None:
+    tool = GetLogsTool(client=_tool().client)
+    result = await tool.execute({"limit": 5, "dst_port": 443.0, "src_ip": ""})
+    assert result["filters_applied"] == {"limit": 5, "dst_port": 443}
+    result = await tool.execute({"interface": "wan", "src_port": "53"})
+    assert result["filters_applied"] == {
+        "limit": 50,
+        "src_port": 53,
+        "interface": "wan",
+    }
 
 
 @pytest.mark.asyncio

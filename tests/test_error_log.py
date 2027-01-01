@@ -322,10 +322,11 @@ class WorkingSsh:
     def __init__(self, devices: str = "") -> None:
         self.devices = devices
 
-    def exec_command(self, command: str) -> tuple[Any, Any, Any]:
+    def exec_command(self, command: str, **_kwargs: Any) -> tuple[Any, Any, Any]:
         out = io.BytesIO(self.devices.encode() if command == "ifconfig -l" else b"")
         out.channel = SimpleNamespace(  # type: ignore[attr-defined]
-            settimeout=lambda _seconds: None, recv_exit_status=lambda: 0
+            status_event=SimpleNamespace(wait=lambda _seconds: True),
+            recv_exit_status=lambda: 0,
         )
         return None, out, io.BytesIO(b"")
 
@@ -346,7 +347,7 @@ async def test_a_capture_over_working_ssh_never_logs_the_interface(
     monkeypatch.setattr(PacketCaptureTool2, "_get_client", lambda _self: ssh)
 
     async def resolve(_self: Any, _params: dict[str, Any]) -> dict[str, Any]:
-        return {"resolved_device": "igb0"}
+        return {"status": "success", "resolved_device": "igb0"}
 
     if known == "resolved":
         monkeypatch.setattr(InterfaceListTool, "execute", resolve)

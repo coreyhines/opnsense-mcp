@@ -18,6 +18,30 @@ logger = logging.getLogger(__name__)
 
 DEFAULT_CAPTURE_NAME = "mcp_capture.pcap"
 
+ACTIONS = (
+    "start",
+    "stop",
+    "fetch",
+    "test",
+    "test_tcpdump",
+    "test_interface",
+    "diagnose",
+)
+
+# Seconds to wait for a remote command that answers at once. The connection has
+# its own timeout; without this one, a session that stalls after connecting
+# would block the whole server.
+SSH_READ_TIMEOUT = 15
+
+
+class NoDeviceError(Exception):
+    """No single device can be named for an interface."""
+
+    def __init__(self, reason: str, message: str) -> None:
+        """Keep a fixed reason word next to the text."""
+        super().__init__(message)
+        self.reason = reason
+
 
 def capture_dir() -> Path:
     """Where fetched captures land.
@@ -295,52 +319,89 @@ class PacketCaptureTool2:
             "success": len(errors) == 0,
         }
 
-    async def _resolve_device(self, interface: str) -> tuple[str | None, str]:
+    def _run_remote(
+        self,
+        command: str,
+        seconds: float = SSH_READ_TIMEOUT,
+        limit: int | None = None,
+    ) -> tuple[bytes, str, int]:
+        """Run one command; return its output, error text and exit status.
+
+        recv_exit_status() waits forever whatever the channel timeout is, so
+        the wait for the exit is bounded here.
+        """
+        client = self._get_client()
+        try:
+            _stdin, stdout, stderr = client.exec_command(command, timeout=seconds)  # nosec B601 — callers quote every value
+            if not stdout.channel.status_event.wait(seconds):
+                raise TimeoutError(f"no answer over SSH within {seconds} seconds")
+            exit_status = stdout.channel.recv_exit_status()
+            out = stdout.read(limit)
+            err = stderr.read().decode(errors="replace")
+            return out, err, exit_status
+        finally:
+            client.close()
+
+    async def _resolve_device(self, interface: str) -> str:
         """Find the OS device a caller's interface name means, never by guessing.
 
-        Returns (device, "") or (None, reason). A name the interface list does
-        not resolve is used as given only when the firewall itself lists it as
-        a device. tcpdump is no such check: it reads ``-i 1`` as the first
-        device of its own list, and its failure would look like a capture
-        without packets.
+        The firewall's own device list comes first: an exact device name must
+        win over another interface's description, and it needs no API. tcpdump
+        is no such check: it reads ``-i 1`` as the first device of its own
+        list, and its failure would look like a capture without packets.
+
+        Raises:
+            NoDeviceError: If the name does not mean one existing device.
+
         """
         if not isinstance(interface, str) or not interface.strip():
-            return None, "No interface name given"
-
-        listing = await InterfaceListTool(self.client).execute({"resolve": interface})
-        if listing.get("resolved_device"):
-            return listing["resolved_device"], ""
-        if listing.get("status") == "success":
-            reason = f"Interface {interface!r} is not in the interface list"
-        else:
-            reason = (
-                f"The interface list could not be read, so {interface!r} cannot "
-                f"be matched to a device: {listing.get('error')}"
-            )
+            raise NoDeviceError("not_found", "No interface name given")
 
         try:
-            client = self._get_client()
-            try:
-                _stdin, stdout, _stderr = client.exec_command("ifconfig -l")  # nosec B601 — static command
-                devices = stdout.read().decode(errors="replace").split()
-                exit_status = stdout.channel.recv_exit_status()
-            finally:
-                client.close()
+            out, err, exit_status = self._run_remote("ifconfig -l")
         except Exception as e:
             logger.warning("Failed to read the device list: %s", e)
-            return None, f"{reason}. The device list could not be read either: {e}"
+            raise NoDeviceError(
+                "list_unread", f"The firewall's device list could not be read: {e}"
+            ) from e
         if exit_status != 0:
-            return None, f"{reason}. ifconfig -l failed with exit {exit_status}"
+            raise NoDeviceError(
+                "list_unread",
+                f"ifconfig -l failed with exit {exit_status}: {err.strip()}",
+            )
+        devices = out.decode(errors="replace").split()
         if interface in devices:
-            return interface, ""
-        return None, f"{reason}. The firewall has no device of that name either"
+            return interface
+
+        listing = await InterfaceListTool(self.client).execute({"resolve": interface})
+        if "matching_devices" in listing:
+            raise NoDeviceError("ambiguous", str(listing.get("error")))
+        if listing.get("status") != "success":
+            raise NoDeviceError(
+                "list_unread",
+                f"The interface list could not be read, so {interface!r} cannot "
+                f"be matched to a device: {listing.get('error')}",
+            )
+        device = listing.get("resolved_device")
+        if not device:
+            raise NoDeviceError(
+                "not_found",
+                f"{interface!r} is neither in the interface list nor a device",
+            )
+        if device not in devices:
+            raise NoDeviceError(
+                "not_found",
+                f"Interface {interface!r} is {device}, which does not exist now",
+            )
+        return device
 
     @staticmethod
-    def _unresolved(interface: str, problem: str) -> dict[str, Any]:
+    def _unresolved(interface: str, problem: NoDeviceError) -> dict[str, Any]:
         """The answer when no device can be chosen; nothing was run on one."""
         return {
             "status": "error",
-            "error": problem,
+            "reason": problem.reason,
+            "error": str(problem),
             "requested_interface": interface,
             "guidance": (
                 "Use diagnostics(action='interfaces') to see the interfaces, or "
@@ -377,8 +438,9 @@ class PacketCaptureTool2:
             }
 
         requested_iface = interface
-        resolved_iface, problem = await self._resolve_device(interface)
-        if resolved_iface is None:
+        try:
+            resolved_iface = await self._resolve_device(interface)
+        except NoDeviceError as problem:
             return self._unresolved(interface, problem)
 
         safe_iface = shlex.quote(resolved_iface)
@@ -391,18 +453,8 @@ class PacketCaptureTool2:
             inner = " ".join(p for p in cmd_parts if p)
             return f"/bin/sh -c {shlex.quote(inner)}"
 
-        def _wait_and_read(
-            stdout: Any, stderr: Any, wait_seconds: int
-        ) -> tuple[bytes, str]:
-            """Wait for remote tcpdump to finish, then read stdout/stderr."""
-            channel = stdout.channel
-            channel.settimeout(max(wait_seconds + 10, 15))
-            channel.recv_exit_status()
-            out = stdout.read(preview_bytes)
-            err = stderr.read().decode(errors="replace")
-            return out, err
-
-        wait_seconds = duration if duration else (5 if count else 30)
+        # tcpdump stops after `duration`, or after 5 seconds without one.
+        wait_seconds = max((duration or 5) + 10, 15)
 
         if mode == "raw":
             # Raw pcap output (binary/hex preview)
@@ -454,10 +506,9 @@ class PacketCaptureTool2:
                 ] + filter_arg
             cmd = build_cmd(cmd_parts)
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                pcap_data, err = _wait_and_read(stdout, stderr, wait_seconds)
-                client.close()
+                pcap_data, err, _status = self._run_remote(
+                    cmd, wait_seconds, preview_bytes
+                )
                 return {
                     "status": "success",
                     "mode": "raw",
@@ -530,11 +581,10 @@ class PacketCaptureTool2:
                 ] + filter_arg
             cmd = build_cmd(cmd_parts)
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                raw_out, err = _wait_and_read(stdout, stderr, wait_seconds)
+                raw_out, err, _status = self._run_remote(
+                    cmd, wait_seconds, preview_bytes
+                )
                 text_out = raw_out.decode(errors="replace")
-                client.close()
                 flows = []
                 for line in text_out.splitlines():
                     if " > " in line:
@@ -577,11 +627,7 @@ class PacketCaptureTool2:
         # Full remote path is unique enough; do not match bare ``tcpdump -i``.
         cmd = f"sudo pkill -f {shlex.quote(self.capture_file)}"
         try:
-            client = self._get_client()
-            _stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — path quoted
-            exit_status = stdout.channel.recv_exit_status()
-            err = stderr.read().decode(errors="replace")
-            client.close()
+            _out, err, exit_status = self._run_remote(cmd)
             if exit_status != 0:
                 return {
                     "status": "error",
@@ -622,10 +668,13 @@ class PacketCaptureTool2:
             return {"status": "error", "error": str(exc)}
         try:
             client = self._get_client()
-            sftp = client.open_sftp()
-            sftp.get(self.capture_file, local_path)
-            sftp.close()
-            client.close()
+            try:
+                sftp = client.open_sftp()
+                sftp.get_channel().settimeout(SSH_READ_TIMEOUT)
+                sftp.get(self.capture_file, local_path)
+                sftp.close()
+            finally:
+                client.close()
             return {
                 "status": "success",
                 "local_file": local_path,
@@ -642,6 +691,12 @@ class PacketCaptureTool2:
     async def execute(self, params: dict[str, Any]) -> dict[str, Any]:
         """Execute packet capture operations with automatic error detection and correction."""
         action = params.get("action", "start")
+        if action not in ACTIONS:
+            return {
+                "status": "error",
+                "error": f"Unknown action: {action}",
+                "guidance": f"Valid actions are: {', '.join(ACTIONS)}",
+            }
 
         logger.debug("Packet capture execute called with %d params", len(params))
 
@@ -724,16 +779,13 @@ class PacketCaptureTool2:
 
             # Test tcpdump availability
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command("which tcpdump")  # nosec B601 — static command
-                if stdout.read().decode().strip() == "":
-                    client.close()
+                out, _err, _status = self._run_remote("which tcpdump")
+                if not out.strip():
                     return {
                         "status": "error",
                         "error": "tcpdump not found on the firewall.",
                         "guidance": "tcpdump may not be installed. Try installing it via the OPNsense package manager.",
                     }
-                client.close()
             except Exception as e:
                 return {
                     "status": "error",
@@ -756,11 +808,8 @@ class PacketCaptureTool2:
             # Run a simple SSH command for debugging
             cmd = "ls /tmp"
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                out = stdout.read().decode(errors="replace")
-                err = stderr.read().decode(errors="replace")
-                client.close()
+                raw_out, err, _status = self._run_remote(cmd)
+                out = raw_out.decode(errors="replace")
                 return {
                     "status": "success",
                     "command": cmd,
@@ -779,11 +828,8 @@ class PacketCaptureTool2:
             # Test tcpdump availability and basic functionality
             cmd = "which tcpdump && tcpdump --version | head -1"
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                out = stdout.read().decode(errors="replace")
-                err = stderr.read().decode(errors="replace")
-                client.close()
+                raw_out, err, _status = self._run_remote(cmd)
+                out = raw_out.decode(errors="replace")
                 if not out.strip():
                     return {
                         "status": "error",
@@ -807,50 +853,49 @@ class PacketCaptureTool2:
         elif action == "test_interface":
             # Test interface availability directly
             interface = params.get("interface", "wan")
-            device, problem = await self._resolve_device(interface)
-            if device is None:
+            try:
+                device = await self._resolve_device(interface)
+            except NoDeviceError as problem:
                 return self._unresolved(interface, problem)
             cmd = f"ifconfig {shlex.quote(device)}"
+            answer = {
+                "requested_interface": interface,
+                "resolved_interface": device,
+                "command": cmd,
+            }
             try:
-                client = self._get_client()
-                stdin, stdout, stderr = client.exec_command(cmd)  # nosec B601 — inputs sanitized via shlex.quote
-                out = stdout.read().decode(errors="replace")
-                err = stderr.read().decode(errors="replace")
-                exit_status = stdout.channel.recv_exit_status()
-                client.close()
-                if exit_status != 0:
-                    return {
-                        "status": "error",
-                        "error": f"Interface '{interface}' not found: {err.strip()}",
-                        "guidance": "Use diagnostics(action='interfaces') to see available interfaces.",
-                    }
-                return {
-                    "status": "success",
-                    "command": cmd,
-                    "stdout": out,
-                    "stderr": err,
-                }
+                raw_out, err, exit_status = self._run_remote(cmd)
             except Exception as e:
                 return {
                     "status": "error",
+                    "reason": "command_failed",
                     "error": str(e),
-                    "command": cmd,
+                    **answer,
                     "guidance": "Failed to test interface. Check SSH connectivity and permissions.",
                 }
+            if exit_status != 0:
+                # FreeBSD's ifconfig exits 1 for every failure; only the text
+                # says that the device is gone.
+                gone = "does not exist" in err
+                return {
+                    "status": "error",
+                    "reason": "not_found" if gone else "command_failed",
+                    "error": f"ifconfig failed with exit {exit_status}: {err.strip()}",
+                    **answer,
+                    "exit_status": exit_status,
+                }
+            return {
+                "status": "success",
+                **answer,
+                "stdout": raw_out.decode(errors="replace"),
+                "stderr": err,
+            }
 
         elif action == "stop":
             return self.stop_capture()
 
-        elif action == "fetch":
-            local_path = params.get("local_path")
-            return self.fetch_pcap(local_path)
-
-        else:
-            return {
-                "status": "error",
-                "error": f"Unknown action: {action}",
-                "guidance": "Valid actions are: 'start', 'stop', 'fetch', 'test', 'test_tcpdump', 'test_interface', 'diagnose'",
-            }
+        # The only action left is "fetch".
+        return self.fetch_pcap(params.get("local_path"))
 
     async def _diagnose_and_fix(self) -> dict[str, Any]:
         """Comprehensive diagnostics and automatic fixing."""
