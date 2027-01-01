@@ -2,8 +2,9 @@
 
 The device generates its own keypair and the caller passes the public half. This
 module picks the tunnel address, creates the peer and renders the client-side
-config with a placeholder where the private key goes. It never generates a key,
-accepts a private one, or returns one.
+config with a placeholder where the private key goes. It never generates a key or
+returns a private one. It refuses anything longer than one bare key; a bare
+private key looks exactly like a public one and cannot be refused.
 
 **The address is worked out here, not taken from `client/getServerInfo`.** That
 endpoint proposed `fdc0:...::/128` on a live box, which is the subnet-router
@@ -232,11 +233,14 @@ def _client_dns(value: str) -> list[str]:
     for entry in entries:
         try:
             ipaddress.ip_address(entry)
+            # A scope id is free text to the parser, line breaks included.
+            valid = "%" not in entry
         except ValueError:
-            if not _HOST.fullmatch(entry):
-                raise ProvisionError(
-                    "peer_dns must be a comma-joined list of addresses or domains"
-                ) from None
+            valid = bool(_HOST.fullmatch(entry))
+        if not valid:
+            raise ProvisionError(
+                "peer_dns must be a comma-joined list of addresses or domains"
+            )
     return entries
 
 
@@ -246,7 +250,12 @@ def client_side(
     """The client's own settings: the caller's value, else the instance's."""
 
     def chosen(field: str) -> str:
-        return str(params.get(field) or instance.get(field) or "").strip()
+        value = str(params.get(field) or instance.get(field) or "").strip()
+        # One line break in a value is a new directive in the client's config,
+        # and `PostUp` runs as root there.
+        if not value.isprintable():
+            raise ProvisionError(f"{field} contains a line break or control character")
+        return value
 
     endpoint = chosen("endpoint")
     networks = _client_networks(chosen("allowed_ips"))
@@ -298,7 +307,10 @@ def only_known_keys(value: Any, known: frozenset[str]) -> Any:
     bug somewhere above, and this is where it stops.
     """
     if isinstance(value, dict):
-        return {k: only_known_keys(v, known) for k, v in value.items()}
+        return {
+            only_known_keys(k, known): only_known_keys(v, known)
+            for k, v in value.items()
+        }
     if isinstance(value, list):
         return [only_known_keys(v, known) for v in value]
     if not isinstance(value, str):
@@ -498,9 +510,15 @@ class ProvisionWgPeerTool(_WgWriteBase):
         WireGuard keys a peer by its public key, so a second client with the
         same one takes the first one's addresses away from it.
         """
-        private = {str(s.get("privkey") or "") for s in servers}
+        private = {
+            str(row.get(field) or "")
+            for row in [*servers, *clients]
+            for field in ("privkey", "psk")
+        }
         if pubkey in private | {str(s.get("pubkey") or "") for s in servers}:
-            raise ProvisionError("pubkey belongs to an instance on this firewall")
+            raise ProvisionError(
+                "pubkey is a key this firewall already uses for something else"
+            )
         holder = next((c for c in clients if c.get("pubkey") == pubkey), None)
         if holder:
             raise ProvisionError(
@@ -546,7 +564,18 @@ class ProvisionWgPeerTool(_WgWriteBase):
                 }
             return saved_uuid, _left_behind(saved_uuid, record, check)
 
-        stored = next((c for c in clients if c.get("pubkey") == record["pubkey"]), None)
+        # By uuid, or by everything that was sent. Not by key alone: another
+        # writer may have added the same key, and the undo would name its peer.
+        sent = ("name", "pubkey", "tunneladdress", "servers")
+        stored = next(
+            (
+                c
+                for c in clients
+                if (saved_uuid and c.get("uuid") == saved_uuid)
+                or (not saved_uuid and all(c.get(f) == record[f] for f in sent))
+            ),
+            None,
+        )
         if failure:
             if stored is None:
                 return "", failure | {"created": False}
@@ -563,7 +592,7 @@ class ProvisionWgPeerTool(_WgWriteBase):
         uuid = str(stored.get("uuid") or saved_uuid)
         wrong = [
             field
-            for field in ("name", "enabled", "tunneladdress", "servers")
+            for field in ("name", "pubkey", "enabled", "tunneladdress", "servers")
             if sorted(split_list(stored.get(field)))
             != sorted(split_list(record[field]))
         ]
@@ -572,18 +601,24 @@ class ProvisionWgPeerTool(_WgWriteBase):
                 uuid, record, f"stored differently than sent: {', '.join(wrong)}"
             )
         # Another writer, such as the web UI, is outside the lock.
-        others = _held_networks([], [c for c in clients if c is not stored])
+        others = [c for c in clients if c is not stored]
         ours = [ipaddress.ip_network(a) for a in split_list(record["tunneladdress"])]
+        try:
+            held = _held_networks([], others)
+        except ProvisionError as exc:
+            return uuid, _left_behind(uuid, record, str(exc))
         taken = [
             str(a)
             for a in ours
-            if any(o.version == a.version and o.overlaps(a) for o in others)
+            if any(h.version == a.version and h.overlaps(a) for h in held)
         ]
+        if any(c.get("pubkey") == record["pubkey"] for c in others):
+            taken.append("this public key")
         if taken:
             return uuid, _left_behind(
                 uuid,
                 record,
-                f"another client was given {', '.join(taken)} at the same time",
+                f"another client was given {' and '.join(taken)} at the same time",
             )
         return uuid, {}
 
@@ -597,7 +632,10 @@ class ProvisionWgPeerTool(_WgWriteBase):
                 base=WG_CLIENT["get"],
                 key="client",
                 uuid=uuid,
-                expected={k: record[k] for k in ("name", "tunneladdress", "servers")},
+                expected={
+                    field: record[field]
+                    for field in ("name", "pubkey", "tunneladdress", "servers")
+                },
             )
         except Exception as exc:  # noqa: BLE001
             out = {"applied": False, "staged": True, "apply_error": redact_keys(exc)}

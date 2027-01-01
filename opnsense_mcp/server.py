@@ -627,13 +627,14 @@ def main() -> None:
                 if not line:
                     continue
 
-                # Log raw input for debugging
-                logger.debug(f"Raw input line: {line!r}")
+                # Never the text itself: a caller can paste a private key into
+                # a field, and this runs before any tool can refuse it.
+                logger.debug("Received a line of %d characters", len(line))
 
                 # Parse the JSON message
                 message = json.loads(line)
                 msg_id = message.get("id")
-                logger.debug(f"Parsed message: {message}")
+                logger.debug("Parsed message %s: %s", msg_id, message.get("method"))
 
                 # Validate required fields
                 if "jsonrpc" not in message or message["jsonrpc"] != "2.0":

@@ -12,6 +12,7 @@ import asyncio
 import base64
 import copy
 import hashlib
+import io
 import ipaddress
 import json
 import logging
@@ -30,9 +31,8 @@ from opnsense_mcp.tools.wireguard_provision import (
 from opnsense_mcp.tools.wireguard_write import (
     WG_CLIENT_WRITE,
     WG_RECONFIGURE,
-    WG_SERVER_WRITE,
 )
-from opnsense_mcp.utils.api import RequestError
+from opnsense_mcp.utils.api import RequestError, _api_error_detail
 from tests.test_no_key_material import offenders_in
 
 FIXTURES = pathlib.Path(__file__).parent / "fixtures" / "opnsense-26.7.3"
@@ -65,6 +65,7 @@ class Firewall:
             row["privkey"] = _key(f"server private {n}")
         for n, row in enumerate(self.clients):
             row["pubkey"] = _key(f"client public {n}")
+            row["psk"] = _key("psk") if row["psk"] else ""
         self.requests: list[tuple[str, Any]] = []
         self.add_answer: Any = None
         self.add_stores = True
@@ -78,12 +79,19 @@ class Firewall:
 
     def _add(self, flat: dict[str, str]) -> Any:
         if self.add_stores:
-            self.clients.append({**flat, "uuid": "new-uuid"})
+            # The first one is "new-uuid"; later ones are numbered.
+            count = len(self.sent(ADD))
+            uuid = "new-uuid" if count == 1 else f"new-uuid-{count}"
+            self.clients.append({**flat, "uuid": uuid})
         if self.after_add:
             self.after_add(self)
         if isinstance(self.add_answer, Exception):
             raise self.add_answer
-        return self.add_answer or {"result": "saved", "uuid": "new-uuid"}
+        if self.add_answer and self.add_answer.get("result") == "failed":
+            # What the real transport does with this body at HTTP 200.
+            raise RequestError(f"API error: {_api_error_detail(self.add_answer)}")
+        stored = self.clients[-1]["uuid"] if self.add_stores else "new-uuid"
+        return self.add_answer or {"result": "saved", "uuid": stored}
 
     def _get(self, uuid: str) -> Any:
         row = next((c for c in self.clients if c["uuid"] == uuid), None)
@@ -288,6 +296,44 @@ async def test_pasted_key_material_is_refused_and_never_repeated(
     assert firewall.requests == [], "the firewall was asked something anyway"
 
 
+def test_the_server_does_not_log_a_pasted_key_at_debug_level(
+    monkeypatch: pytest.MonkeyPatch,
+    capsys: pytest.CaptureFixture[str],
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    """The stdio loop used to log each request before any tool could refuse it."""
+    from opnsense_mcp import server
+
+    request = {
+        "jsonrpc": "2.0",
+        "id": 1,
+        "method": "tools/call",
+        "params": {
+            "name": "wireguard",
+            "arguments": {
+                "action": "provision_peer",
+                "name": "phone",
+                "instance": "wg0HomeVpn",
+                "pubkey": f"[Interface]\nPrivateKey = {SECRET}",
+            },
+        },
+    }
+
+    firewall = Firewall()
+    monkeypatch.setattr(server, "require_live_credentials_or_mock_flag", lambda: None)
+    monkeypatch.setattr(server, "get_opnsense_client", lambda config: firewall)
+    monkeypatch.setattr("sys.stdin", io.StringIO(json.dumps(request) + "\n"))
+    caplog.set_level(logging.DEBUG)
+
+    server.main()
+
+    shown = capsys.readouterr().out
+    assert "tools/call" in caplog.text, "the request never reached the loop"
+    assert json.loads(shown)["id"] == 1
+    assert SECRET[:-1] not in shown + caplog.text
+    assert firewall.requests == []
+
+
 @pytest.mark.parametrize("value", ["", "A" * 43 + "=", "A" * 42 + "B=", "é" * 44])
 async def test_a_value_no_keypair_produces_is_refused(value: str) -> None:
     """All zero, stray low bits in the last character, and not base64."""
@@ -308,7 +354,7 @@ async def test_the_result_carries_only_the_servers_public_key(apply: bool) -> No
 
 def test_the_last_guard_removes_a_key_it_was_not_told_about() -> None:
     result = only_known_keys(
-        {"a": [f"x {HOME_PRIVATE}"], "b": HOME_PUBLIC, "n": 1},
+        {"a": [f"x {HOME_PRIVATE}"], "b": HOME_PUBLIC, HOME_PRIVATE: {}, "n": 1},
         frozenset({HOME_PUBLIC}),
     )
 
@@ -354,7 +400,9 @@ async def test_an_instance_whose_public_key_is_its_private_key_is_refused() -> N
     assert firewall.sent(ADD) == []
 
 
-@pytest.mark.parametrize("key", [HOME_PUBLIC, HOME_PRIVATE, _key("client public 4")])
+@pytest.mark.parametrize(
+    "key", [HOME_PUBLIC, HOME_PRIVATE, _key("client public 4"), _key("psk")]
+)
 async def test_a_key_already_in_use_is_refused(key: str) -> None:
     """A second peer with one public key takes the first one's addresses."""
     firewall = Firewall()
@@ -433,7 +481,9 @@ async def test_an_unreadable_stored_address_is_refused() -> None:
 async def test_a_truncated_client_list_is_refused() -> None:
     firewall = Firewall()
     whole = firewall._rows
-    firewall._rows = lambda rows: whole(rows) | {"total": 99}
+    firewall._rows = lambda rows: (
+        whole(rows) | ({"total": 99} if rows is firewall.clients else {})
+    )
 
     assert (await _provision(firewall))["status"] == "error"
     assert firewall.sent(ADD) == []
@@ -491,7 +541,8 @@ async def test_a_good_call_writes_only_the_new_client() -> None:
     await _provision(firewall, apply=True)
 
     assert (firewall.servers, firewall.clients[:-1]) == before
-    assert firewall.sent(WG_SERVER_WRITE["set"]) == []
+    written = {path for path, _ in firewall.requests if "/set" in path}
+    assert written == set()
 
 
 async def test_a_name_already_on_the_instance_is_refused() -> None:
@@ -512,6 +563,9 @@ async def test_a_name_already_on_the_instance_is_refused() -> None:
         {"endpoint": "vpn.example.com\nPostUp = reboot"},
         {"allowed_ips": "everything"},
         {"peer_dns": "9.9.9.9\nPostUp = reboot"},
+        {"peer_dns": "fe80::1%en0\nPostUp = reboot"},
+        {"peer_dns": "fe80::1%$(reboot)"},
+        {"allowed_ips": "fe80::1%en0\nPostUp = reboot"},
         {"keepalive": "0"},
         {"keepalive": "5\nPostUp = reboot"},
         {"name": "phone\nPostUp"},
@@ -527,9 +581,18 @@ async def test_a_value_that_would_break_the_config_is_refused(
     assert firewall.sent(ADD) == []
 
 
-async def test_a_bad_value_stored_on_the_instance_is_refused_too() -> None:
+@pytest.mark.parametrize(
+    "stored",
+    [
+        {"endpoint": "vpn.example.com\nPostUp = reboot"},
+        {"peer_dns": "fe80::1%en0\nPostUp = reboot"},
+    ],
+)
+async def test_a_bad_value_stored_on_the_instance_is_refused_too(
+    stored: dict[str, str],
+) -> None:
     firewall = Firewall()
-    firewall.home["endpoint"] = "vpn.example.com\nPostUp = reboot"
+    firewall.home.update(stored)
 
     assert (await _provision(firewall))["status"] == "error"
     assert firewall.sent(ADD) == []
@@ -550,7 +613,7 @@ async def test_a_failed_body_at_http_200_is_an_error_with_nothing_created() -> N
 
     assert result["status"] == "error"
     assert result["created"] is False
-    assert result["validations"] == {"client.name": "bad name"}
+    assert "client.name" in result["error"]
     assert firewall.sent(WG_RECONFIGURE) == []
 
 
@@ -614,6 +677,54 @@ async def test_an_address_taken_meanwhile_is_not_applied() -> None:
     assert result["created"] is True
     assert "new-uuid" in result["undo"]
     assert firewall.sent(WG_RECONFIGURE) == []
+
+
+@pytest.mark.parametrize("saved", [False, True])
+async def test_someone_elses_peer_with_the_same_key_is_never_offered_for_undo(
+    saved: bool,
+) -> None:
+    """Whether this add was refused for it or went through beside it."""
+    firewall = Firewall()
+    other = {
+        "uuid": "other-uuid",
+        "name": "theirs",
+        "enabled": "1",
+        "pubkey": PHONE,
+        "tunneladdress": "192.168.10.77/32",
+        "servers": HOME,
+    }
+    firewall.after_add = lambda fw: fw.clients.insert(0, other)
+    if not saved:
+        firewall.add_stores = False
+        firewall.add_answer = {"result": "failed"}
+
+    result = await _provision(firewall, apply=True)
+
+    assert result["status"] == "error"
+    assert result["created"] is saved
+    assert "other-uuid" not in str(result)
+    assert firewall.sent(WG_RECONFIGURE) == []
+
+
+async def test_an_unreadable_address_after_the_add_still_reports_the_client() -> None:
+    firewall = Firewall()
+    firewall.after_add = lambda fw: fw.clients[0].update(tunneladdress="junk")
+
+    result = await _provision(firewall, apply=True)
+
+    assert result["status"] == "error"
+    assert result["created"] is True
+    assert "new-uuid" in result["undo"]
+
+
+async def test_an_apply_is_unverified_when_another_key_was_stored() -> None:
+    firewall = Firewall()
+    read = firewall._get
+    firewall._get = lambda uuid: {
+        "client": read(uuid)["client"] | {"pubkey": _key("swapped")}
+    }
+
+    assert (await _provision(firewall, apply=True))["verified"] is False
 
 
 @pytest.mark.parametrize(
