@@ -11,7 +11,7 @@ This is an MCP (Model Context Protocol) server that exposes OPNsense firewall ma
 All connection credentials come from environment variables, typically loaded from `~/.env` (see `opnsense_mcp/utils/env.py`):
 
 ```
-OPNSENSE_FIREWALL_HOST   # Hostname/IP of the OPNsense firewall
+OPNSENSE_FIREWALL_HOST   # Name in the firewall's TLS certificate
 OPNSENSE_API_KEY         # OPNsense API key
 OPNSENSE_API_SECRET      # OPNsense API secret
 ```
@@ -56,7 +56,7 @@ opnsense_mcp/
 
 **Request flow**: MCP client → `server.py` → Tool class → `OptimizedOPNsenseClient` → OPNsense REST API (`https://<host>/api/...`)
 
-**Client design**: `OptimizedOPNsenseClient` uses `requests` (not pyopnsense) with Basic auth headers pre-computed at init time, `verify=False` for self-signed certs, and aggressive timeouts (2–3 seconds). Sync HTTP calls are run in a thread executor so tool `execute()` methods can be async.
+**Client design**: `OptimizedOPNsenseClient` uses `requests` (not pyopnsense) with Basic auth headers pre-computed at init time, the firewall's certificate always verified (`OPNSENSE_CA_BUNDLE` for a private CA, no off switch), redirects not followed, and aggressive timeouts (2–3 seconds). Sync HTTP calls are run in a thread executor so tool `execute()` methods can be async.
 
 **Tool pattern**: Each tool takes a client instance and implements `async execute(args: dict) -> dict`.
 
@@ -279,6 +279,7 @@ Nine more run as tests:
 | `test_reconcile_npt_reports_unverified_when_the_re_read_disagrees` | reconcile calls a rewrite verified without re-reading it |
 | `test_apply_discipline.py` | a call passes `call_class="apply"` without going through `run_apply`, so a configd refusal at HTTP 200 reads as applied |
 | `test_every_delete_either_confirms_or_says_why_not` | a tool whose class posts to a `del*` endpoint takes no confirm token and is not listed with a reason — matched on the endpoint, not the action name |
+| `test_tls_verify.py` | a request reaches a firewall whose certificate does not verify, a redirect is followed, or any tracked file switches verification off |
 | `test_schema_completeness.py` | `execute` reads a `params` key the tool's own `input_schema` never declares |
 | `test_shape_check.py` | a node-shaped API response is compared with the row extractor, so empty matches empty and nothing is checked |
 

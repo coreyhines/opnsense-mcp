@@ -224,12 +224,12 @@ The development configuration includes:
 
 #### OPNsense Section
 
-- `firewall_host`: Hostname or IP address of the OPNsense firewall
+- `firewall_host`: Hostname of the OPNsense firewall, as its TLS certificate names it
 - `api_key`: OPNsense API key
 - `api_secret`: OPNsense API secret
 - `timeout`: API request timeout in seconds (default: 30)
 - `max_retries`: Maximum number of API request retries (default: 3)
-- `verify_ssl`: Verify SSL certificates (default: false)
+- `ca_bundle`: PEM file of a private CA. Certificates are always verified
 
 #### Tools Section
 

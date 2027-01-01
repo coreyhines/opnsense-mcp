@@ -62,7 +62,7 @@ After privileges are granted, from a machine with `OPNSENSE_*` in `~/.env`:
 ```bash
 set -a && source ~/.env && set +a
 BASE="https://${OPNSENSE_FIREWALL_HOST}/api"
-AUTH=(-u "${OPNSENSE_API_KEY}:${OPNSENSE_API_SECRET}" -k -sS)
+AUTH=(-u "${OPNSENSE_API_KEY}:${OPNSENSE_API_SECRET}" -sS)
 curl "${AUTH[@]}" "${BASE}/interfaces/gif_settings/get_item" \
   -o /tmp/gif_get_item_blank.json
 curl "${AUTH[@]}" -X POST -H 'Content-Type: application/json' \

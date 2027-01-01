@@ -96,7 +96,7 @@ _NOT_TOOLS = frozenset(
         "api_key",
         "api_secret",
         "firewall_host",
-        "verify_ssl",
+        "ca_bundle",
         "max_retries",
         "source_net",
         "source_port",

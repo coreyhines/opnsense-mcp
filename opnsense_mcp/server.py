@@ -177,7 +177,7 @@ from opnsense_mcp.tools.shaper_snapshot import RestoreShaperSnapshotTool
 from opnsense_mcp.tools.system import SystemTool
 from opnsense_mcp.tools.toggle_dhcp_range import ToggleDhcpRangeTool
 from opnsense_mcp.tools.toggle_fw_rule import ToggleFwRuleTool
-from opnsense_mcp.utils.api import OPNsenseClient
+from opnsense_mcp.utils.api import OPNsenseClient, TLSVerificationError
 from opnsense_mcp.utils.env import load_opnsense_env
 from opnsense_mcp.utils.mock_api import MockOPNsenseClient
 from opnsense_mcp.utils.registry import build_tools, dispatch, list_tools_payload
@@ -291,13 +291,22 @@ def http_auth_from_env() -> SharedSecretVerifier:
     return SharedSecretVerifier(secret)
 
 
+def warn_if_tls_opt_out_is_set() -> None:
+    """Tell an operator whose OPNSENSE_SSL_VERIFY still says no that it is ignored."""
+    value = os.getenv("OPNSENSE_SSL_VERIFY", "").strip().lower()
+    if value not in {"", "1", "true", "yes", "on"}:
+        logger.warning(
+            "OPNSENSE_SSL_VERIFY no longer turns verification off and is ignored: "
+            "the firewall's certificate is always verified. Remove the setting. "
+            "For a private CA or a self-signed certificate set OPNSENSE_CA_BUNDLE."
+        )
+
+
 def get_opnsense_client(config: dict[str, Any]) -> Any:
     """Get an OPNsense client instance based on environment variables."""
     host = os.getenv("OPNSENSE_FIREWALL_HOST")  # Use correct env var name
     api_key = os.getenv("OPNSENSE_API_KEY")
     api_secret = os.getenv("OPNSENSE_API_SECRET")
-    ssl_verify = os.getenv("OPNSENSE_SSL_VERIFY", "false").lower() == "true"
-    ca_bundle = os.getenv("OPNSENSE_CA_BUNDLE") or None
 
     # SSH configuration
     ssh_host = os.getenv("OPNSENSE_SSH_HOST", host)  # Default to firewall host
@@ -306,15 +315,17 @@ def get_opnsense_client(config: dict[str, Any]) -> Any:
 
     if not missing_credentials():
         logger.info("Using real OPNsense client")
-        client = OPNsenseClient(
-            {
-                "firewall_host": host,
-                "api_key": api_key,
-                "api_secret": api_secret,
-                "verify_ssl": ssl_verify,
-                "ca_bundle": ca_bundle,
-            }
-        )
+        warn_if_tls_opt_out_is_set()
+        try:
+            client = OPNsenseClient(
+                {
+                    "firewall_host": host,
+                    "api_key": api_key,
+                    "api_secret": api_secret,
+                }
+            )
+        except TLSVerificationError as exc:
+            raise SystemExit(f"Refusing to start: {exc}") from exc
 
         # Add SSH configuration to the client
         client.ssh_config = {

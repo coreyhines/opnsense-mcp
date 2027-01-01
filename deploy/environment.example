@@ -13,11 +13,14 @@ OPNSENSE_MCP_IMAGE_REPO=localhost/opnsense-mcp
 OPNSENSE_MCP_IMAGE_TAG=1.0.0
 OPNSENSE_MCP_CADDY_IMAGE=docker.io/library/caddy:2.9.1-alpine
 
+# Use a name that the firewall's TLS certificate covers. An IP address works only
+# when the certificate lists it.
 OPNSENSE_FIREWALL_HOST=firewall.example.com
 OPNSENSE_API_KEY=
 OPNSENSE_API_SECRET=
-# OPNSENSE_SSL_VERIFY=false
-# OPNSENSE_CA_BUNDLE=/path/in/container/ca.pem  # verify against this CA; implies SSL_VERIFY
+# The certificate is always verified. For a private CA or a self-signed
+# certificate, give its PEM file, mounted into the container:
+# OPNSENSE_CA_BUNDLE=/path/in/container/ca.pem
 # OPNSENSE_SSH_HOST=
 # OPNSENSE_SSH_USER=root
 # OPNSENSE_SSH_KEY=/path/in/container          # PRIVATE key path (not .pub)

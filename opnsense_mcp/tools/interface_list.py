@@ -3,7 +3,7 @@
 import logging
 from typing import Any
 
-from opnsense_mcp.utils.api import OPNsenseClient
+from opnsense_mcp.utils.api import OPNsenseClient, TLSVerificationError
 
 logger = logging.getLogger(__name__)
 
@@ -122,6 +122,9 @@ class InterfaceListTool:
                 elif isinstance(aliases_raw, dict):
                     for key, value in aliases_raw.items():
                         merged[key] = value
+            except TLSVerificationError:
+                # Not the mock data below: nothing here came from the firewall.
+                raise
             except Exception as e:
                 logger.error("Failed to fetch /api/interfaces/overview/export: %s", e)
             # Optionally supplement with ARP/NDP

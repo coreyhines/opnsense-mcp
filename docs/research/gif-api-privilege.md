@@ -17,7 +17,7 @@
 
 ```bash
 set -a && source ~/.env && set +a
-curl -u "${OPNSENSE_API_KEY}:${OPNSENSE_API_SECRET}" -k -sS \
+curl -u "${OPNSENSE_API_KEY}:${OPNSENSE_API_SECRET}" -sS \
   "https://${OPNSENSE_FIREWALL_HOST}/api/interfaces/gif_settings/get_item"
 ```
 

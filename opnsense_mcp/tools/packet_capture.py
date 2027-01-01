@@ -313,7 +313,6 @@ class PacketCaptureTool2:
                         "firewall_host": host,
                         "api_key": api_key,
                         "api_secret": api_secret,
-                        "verify_ssl": False,
                     }
                 )
                 interfaces = await client.get_interfaces()

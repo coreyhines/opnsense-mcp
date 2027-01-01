@@ -15,7 +15,6 @@ from collections.abc import Awaitable, Callable
 from typing import Any
 
 import requests
-from urllib3.exceptions import InsecureRequestWarning
 
 from opnsense_mcp.utils.dhcp_provider import (
     DHCPProvider,
@@ -27,8 +26,12 @@ from opnsense_mcp.utils.dhcp_provider import (
 from opnsense_mcp.utils.dhcp_subnet_dns import Family, merge_slot_update
 from opnsense_mcp.utils.mvc_merge import merge_for_set
 from opnsense_mcp.utils.safe_log import shown_endpoint, shown_id
+from opnsense_mcp.utils.tls import (
+    ca_bundle_problem,
+    explain_verification_error,
+    verification_error,
+)
 
-requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
 logger = logging.getLogger(__name__)
 
 # Bootgrid search pagination. The page size is a transport detail; callers get
@@ -303,6 +306,10 @@ class ConnectionError(APIError):
     """Raised when connection to OPNsense fails."""
 
 
+class TLSVerificationError(ConnectionError):
+    """Raised when the firewall's certificate, or the CA file for it, is no good."""
+
+
 class AuthenticationError(APIError):
     """Raised when authentication fails."""
 
@@ -397,19 +404,12 @@ def _http_error_detail(error: requests.exceptions.HTTPError) -> str:
     return f"{prefix}: {str(body)[:400]}"
 
 
-def _tls_verify(config: dict[str, Any]) -> bool | str:
-    """What the firewall sessions pass to ``requests`` as ``verify``.
-
-    A CA bundle path wins and implies verification; otherwise ``verify_ssl``,
-    which defaults off because OPNsense ships a self-signed certificate. This
-    used to be hard-coded off, and the client also replaced
-    ``ssl.create_default_context`` with a ``CERT_NONE`` context, which
-    disabled verification for every library in the process.
-    """
-    ca_bundle = config.get("ca_bundle")
-    if ca_bundle:
-        return str(ca_bundle)
-    return bool(config.get("verify_ssl", False))
+def _redirect_target(response: requests.Response) -> str:
+    """The scheme and host a redirect points at, without path or user info."""
+    target = urllib.parse.urlsplit(response.headers.get("Location", ""))
+    if not target.hostname:
+        return "another path"
+    return f"{target.scheme or 'https'}://{target.hostname}"
 
 
 class OPNsenseClient:
@@ -431,7 +431,11 @@ class OPNsenseClient:
         self.config["api_secret"] = self.config.get("api_secret") or os.getenv(
             "OPNSENSE_API_SECRET",
         )
-        tls_verify = _tls_verify(self.config)
+        self.ca_bundle = (
+            self.config.get("ca_bundle") or os.getenv("OPNSENSE_CA_BUNDLE", "").strip()
+        ) or None
+        if self.ca_bundle and (problem := ca_bundle_problem(self.ca_bundle)):
+            raise TLSVerificationError(problem)
         self.base_url = f"https://{self.config['firewall_host']}"
         self.api_base_url = f"{self.base_url}/api"
 
@@ -441,14 +445,12 @@ class OPNsenseClient:
         # Persistent session — reuses TCP/TLS connections across calls
         self.session = requests.Session()
         self.session.headers.update(self.headers)
-        self.session.verify = tls_verify
         self._session_lock = threading.Lock()
 
         # Writes, applies and downloads run on their own session and lock, so a
         # 120s apply does not serialise every read sharing this client.
         self.long_session = requests.Session()
         self.long_session.headers.update(self.headers)
-        self.long_session.verify = tls_verify
         self._long_session_lock = threading.Lock()
 
         # DHCP provider is detected lazily on first DHCP operation.
@@ -553,6 +555,42 @@ class OPNsenseClient:
             else self._session_lock
         )
 
+    def _send(
+        self: "OPNsenseClient",
+        session: requests.Session,
+        method: str,
+        url: str,
+        **kwargs: Any,
+    ) -> requests.Response:
+        """Send one request, always verified and never redirected.
+
+        ``verify`` goes with each request because ``requests`` lets
+        REQUESTS_CA_BUNDLE override the value set on a session. Redirects are
+        off because the body of a write, which may hold a key, would go along.
+        """
+        try:
+            return session.request(
+                method,
+                url,
+                verify=self.ca_bundle or True,
+                allow_redirects=False,
+                **kwargs,
+            )
+        except requests.exceptions.SSLError as e:
+            error = verification_error(e)
+            if error is None:
+                raise
+            raise TLSVerificationError(
+                explain_verification_error(
+                    self.config["firewall_host"], error, self.ca_bundle
+                )
+            ) from e
+        except requests.exceptions.RequestException:
+            raise
+        except OSError as e:
+            # requests raises a bare OSError when a CA file is gone.
+            raise TLSVerificationError(f"Cannot load the CA certificates: {e}") from e
+
     async def _make_request(
         self,
         method: str,
@@ -583,7 +621,7 @@ class OPNsenseClient:
         def _do_request() -> dict[str, Any]:
             try:
                 with lock:
-                    response = session.request(method, url, **kwargs)
+                    response = self._send(session, method, url, **kwargs)
 
                 if response.status_code == 200 and raw:
                     return response.content
@@ -599,6 +637,13 @@ class OPNsenseClient:
                     ):
                         raise RequestError(f"API error: {_api_error_detail(json_data)}")
                     return json_data
+
+                if 300 <= response.status_code < 400:
+                    raise RequestError(
+                        f"HTTP {response.status_code}: the firewall redirects to "
+                        f"{_redirect_target(response)}. Redirects are not followed, "
+                        "so that the API key stays here. Check OPNSENSE_FIREWALL_HOST."
+                    )
 
                 response.raise_for_status()
                 try:
@@ -1058,7 +1103,7 @@ class OPNsenseClient:
                 url = f"{self.base_url}{ep}"
                 logger.debug(f"Probing {name} endpoint: {url}")
                 with self._session_lock:
-                    resp = self.session.get(url, timeout=5)
+                    resp = self._send(self.session, "GET", url, timeout=5)
                 if resp.status_code == 200:
                     logger.info(f"Using {name} endpoint: {ep}")
                     return ep
@@ -1068,6 +1113,8 @@ class OPNsenseClient:
                     )
                 elif resp.status_code == 404:
                     logger.debug(f"{name} endpoint {ep} not found (404)")
+            except TLSVerificationError:
+                raise
             except Exception as e:
                 logger.warning("Error probing %s endpoint %s: %s", name, ep, e)
         logger.warning(
@@ -1650,6 +1697,8 @@ class OPNsenseClient:
         """Return host overrides, or [] if the read fails (lookup fallback only)."""
         try:
             return await self.search_host_overrides(search)
+        except TLSVerificationError:
+            raise
         except Exception:
             logger.exception("Failed to search host overrides")
             return []
