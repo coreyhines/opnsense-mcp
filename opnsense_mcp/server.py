@@ -181,9 +181,13 @@ from opnsense_mcp.utils.api import OPNsenseClient
 from opnsense_mcp.utils.env import load_opnsense_env
 from opnsense_mcp.utils.mock_api import MockOPNsenseClient
 from opnsense_mcp.utils.registry import build_tools, dispatch, list_tools_payload
+from opnsense_mcp.utils.safe_log import install_safe_logging
 from opnsense_mcp.utils.tool_groups import build_groups
 
 logger = logging.getLogger(__name__)
+
+# Every transport imports this module before it serves a call.
+install_safe_logging()
 
 # Load credentials from home dotenv files (see utils/env.load_opnsense_env)
 load_opnsense_env()
@@ -527,7 +531,9 @@ async def handle_message(
         try:
             result = await dispatch(registered, tool_name, arguments)
         except Exception as exc:  # noqa: BLE001 - surfaced to the caller as text
-            logger.exception("Tool %s failed", tool_name)
+            logger.exception(
+                "%s failed", describe_call(registered, tool_name, arguments)
+            )
             result = {
                 "status": "error",
                 "error": f"{tool_name} failed: {exc}",
@@ -577,6 +583,17 @@ def describe_message(message: dict[str, Any], tools: dict[str, Any]) -> str:
         return shown
     known = isinstance(tool, str) and tool in tools
     return f"{shown} {tool if known else '<unknown tool>'}"
+
+
+def describe_call(tools: dict[str, Any], name: Any, arguments: Any) -> str:
+    """The tool and action of a call, each only if this server defines it."""
+    if not isinstance(name, str) or name not in tools:
+        return "<unknown tool>"
+    actions = getattr(tools[name], "members", {})
+    action = arguments.get("action") if isinstance(arguments, dict) else None
+    if isinstance(action, str) and action in actions:
+        return f"Tool {name} action {action}"
+    return f"Tool {name}"
 
 
 def main() -> None:
@@ -639,6 +656,7 @@ def main() -> None:
     async def process_messages() -> None:
         """Process incoming messages from the MCP client."""
         while True:
+            msg_id = None  # The handlers below answer with it.
             try:
                 # Read a line and handle EOF
                 line = sys.stdin.readline()
@@ -656,6 +674,13 @@ def main() -> None:
 
                 # Parse the JSON message
                 message = json.loads(line)
+                if not isinstance(message, dict):
+                    err = error_response(
+                        -32600, "Invalid Request: a JSON object is required"
+                    )
+                    sys.stdout.write(json.dumps(err) + "\n")
+                    sys.stdout.flush()
+                    continue
                 msg_id = message.get("id")
                 logger.debug("Parsed message %s", describe_message(message, exposed))
 
@@ -698,13 +723,18 @@ def main() -> None:
                 sys.stdout.write(json.dumps(err) + "\n")
                 sys.stdout.flush()
             except Exception as e:
-                logger.error(f"Error handling message: {e}", exc_info=True)
+                logger.exception("Error handling message")
                 err_msg = f"Internal error: {str(e)}"
                 err = error_response(-32603, err_msg, msg_id)
                 sys.stdout.write(json.dumps(err) + "\n")
                 sys.stdout.flush()
 
-    asyncio.run(process_messages())
+    try:
+        asyncio.run(process_messages())
+    except Exception:
+        # Left to the interpreter, this would print every message in the chain.
+        logger.exception("Server stopped")
+        raise SystemExit(1) from None
 
 
 if __name__ == "__main__":

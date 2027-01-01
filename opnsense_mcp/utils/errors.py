@@ -48,7 +48,7 @@ async def mcp_exception_handler(request: Request, exc: MCPError) -> JSONResponse
         JSON response with error details.
 
     """
-    logger.error(f"MCP Error: {exc.message}", exc_info=exc)
+    logger.error("MCP Error", exc_info=exc)
     return JSONResponse(
         status_code=exc.status_code,
         content={
@@ -73,7 +73,7 @@ async def general_exception_handler(request: Request, exc: Exception) -> JSONRes
         JSON response with error details.
 
     """
-    logger.error(f"Unexpected error: {str(exc)}", exc_info=exc)
+    logger.error("Unexpected error", exc_info=exc)
     return JSONResponse(
         status_code=500,
         content={

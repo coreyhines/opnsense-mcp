@@ -96,7 +96,7 @@ class SystemTool:
                     # Fallback to basic system info
                     health_data = system_info.get("data", {})
             except Exception as health_error:
-                logger.warning(f"Could not retrieve health data: {health_error}")
+                logger.warning("Could not retrieve health data: %s", health_error)
                 health_data = {}
 
             # Combine system info and health data

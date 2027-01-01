@@ -23,6 +23,7 @@ from typing import Any
 
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.mvc_merge import flatten_mvc_node
+from opnsense_mcp.utils.safe_log import shown_id
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -207,7 +208,11 @@ class MkAliasTool(_AliasToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("Alias %s written but not applied: %s", alias_name, exc)
+                # By the firewall's own id: the name is still only the caller's text.
+                written = result.get("uuid") if isinstance(result, dict) else None
+                logger.warning(
+                    "Alias %s written but not applied: %s", shown_id(written), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {
@@ -307,7 +312,9 @@ class SetAliasTool(_AliasToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("Alias %s updated but not applied: %s", uuid, exc)
+                logger.warning(
+                    "Alias %s updated but not applied: %s", shown_id(uuid), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {
@@ -386,7 +393,9 @@ class ToggleAliasTool(_AliasToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("Alias %s toggled but not applied: %s", uuid, exc)
+                logger.warning(
+                    "Alias %s toggled but not applied: %s", shown_id(uuid), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {
@@ -468,7 +477,9 @@ class RmAliasTool(_AliasToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("Alias %s deleted but not applied: %s", uuid, exc)
+                logger.warning(
+                    "Alias %s deleted but not applied: %s", shown_id(uuid), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {

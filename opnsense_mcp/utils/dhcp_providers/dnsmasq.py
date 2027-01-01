@@ -896,7 +896,7 @@ class DnsmasqProvider:
                     "error": f"API returned: {result}",
                 }
         except Exception as exc:
-            logger.exception("create_host failed for %s", hostname)
+            logger.exception("create_host failed")
             return {
                 "status": "error",
                 "backend": self.name,
@@ -962,7 +962,7 @@ class DnsmasqProvider:
         try:
             await self.del_host(rec.uuid)
         except Exception as exc:
-            logger.exception("host delete failed for %s", rec.host)
+            logger.exception("host delete failed")
             return {
                 "status": "error",
                 "backend": self.name,

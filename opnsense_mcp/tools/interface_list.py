@@ -51,9 +51,7 @@ class InterfaceListTool:
         logical_lc = logical_name.lower()
         logger = logging.getLogger(__name__)
         debug_lines = []
-        debug_lines.append(
-            f"[DEBUG] Resolving logical name '{logical_name}' (lower: '{logical_lc}') against interfaces:"
-        )
+        debug_lines.append("[DEBUG] Resolving a logical name against interfaces:")
         for k, v in interfaces.items():
             debug_lines.append(
                 f"[DEBUG] Interface key: {k}, identifier: {v.get('identifier')}, description: {v.get('description')}, enabled: {v.get('enabled')}, device: {v.get('device')}, name: {v.get('name')}"
@@ -79,7 +77,7 @@ class InterfaceListTool:
             if iface.get("description", "").lower() == logical_lc:
                 logger.debug("Fallback matched by description: %s", iface)
                 return iface.get("device") or iface.get("name")
-        logger.debug("No match found for logical name '%s'", logical_name)
+        logger.debug("No match found for the logical name")
         return None
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
@@ -125,7 +123,7 @@ class InterfaceListTool:
                     for key, value in aliases_raw.items():
                         merged[key] = value
             except Exception as e:
-                logger.error(f"Failed to fetch /api/interfaces/overview/export: {e}")
+                logger.error("Failed to fetch /api/interfaces/overview/export: %s", e)
             # Optionally supplement with ARP/NDP
             try:
                 interfaces = await self.client.get_interfaces()
@@ -133,7 +131,7 @@ class InterfaceListTool:
                     if entry.get("name") and entry["name"] not in merged:
                         merged[entry["name"]] = entry
             except Exception as e:
-                logger.warning(f"Failed to supplement with ARP/NDP: {e}")
+                logger.warning("Failed to supplement with ARP/NDP: %s", e)
             if not merged:
                 # Fallback to mock data
                 mock_path = os.path.join(
@@ -147,7 +145,7 @@ class InterfaceListTool:
                             e.get("name", ""): e for e in data.get("interfaces", [])
                         }
                 except Exception as e:
-                    logger.error(f"Failed to load mock data: {e}")
+                    logger.error("Failed to load mock data: %s", e)
                     merged = {}
             result = {
                 "interfaces": merged,

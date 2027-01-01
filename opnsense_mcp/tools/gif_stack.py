@@ -901,7 +901,7 @@ class AssignInterfaceTool(_GifToolBase):
         except Exception as exc:  # noqa: BLE001
             if _is_gif_privilege_failure(exc):
                 return self._privilege_error()
-            logger.exception("Failed to assign interface for %s", device)
+            logger.exception("Failed to assign interface")
             return {"status": "error", "error": str(exc)}
 
         applied, apply_error = await self._apply(

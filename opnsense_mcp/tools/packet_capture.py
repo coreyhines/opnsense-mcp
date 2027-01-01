@@ -416,7 +416,7 @@ class PacketCaptureTool2:
             if result.get("resolved_device"):
                 resolved_iface = result["resolved_device"]
                 logging.getLogger(__name__).info(
-                    f"Resolved '{interface}' to '{resolved_iface}'"
+                    "Resolved the interface to %s", resolved_iface
                 )
             else:
                 # If resolution failed, try to use the interface name directly
@@ -425,7 +425,7 @@ class PacketCaptureTool2:
                 if interface in iface_list:
                     resolved_iface = interface
                     logging.getLogger(__name__).info(
-                        f"Using interface '{interface}' directly"
+                        "Using the interface as given, it exists"
                     )
                 else:
                     # Try common mappings
@@ -440,17 +440,17 @@ class PacketCaptureTool2:
                     if interface.lower() in common_mappings:
                         resolved_iface = common_mappings[interface.lower()]
                         logging.getLogger(__name__).info(
-                            f"Mapped '{interface}' to '{resolved_iface}'"
+                            "Mapped the interface to %s", resolved_iface
                         )
                     else:
                         # Last resort: assume it's already a device name
                         resolved_iface = interface
                         logging.getLogger(__name__).warning(
-                            f"Could not resolve '{interface}', using as-is"
+                            "Could not resolve the interface, using it as given"
                         )
         except Exception as e:
             logging.getLogger(__name__).warning(
-                f"Failed to resolve interface '{interface}': {e}"
+                "Failed to resolve the interface: %s", e
             )
             # Fallback to common mappings
             common_mappings = {
@@ -728,7 +728,7 @@ class PacketCaptureTool2:
         """Execute packet capture operations with automatic error detection and correction."""
         action = params.get("action", "start")
 
-        logger.debug("Packet capture execute called with params: %s", params)
+        logger.debug("Packet capture execute called with %d params", len(params))
 
         # Special action for diagnostics
         if action == "diagnose":
@@ -747,11 +747,11 @@ class PacketCaptureTool2:
                 "stream", True
             )  # Default to stream for immediate results
 
-            logger.debug("Packet capture duration=%s type=%s", duration, type(duration))
+            logger.debug("Packet capture duration type=%s", type(duration))
 
             # Validate duration
             if duration <= 0 or duration > 3600:
-                logger.debug("Duration validation failed: %s", duration)
+                logger.debug("Duration validation failed")
                 return {
                     "status": "error",
                     "error": f"Invalid duration: {duration}. Must be between 1 and 3600 seconds.",

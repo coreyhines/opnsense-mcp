@@ -19,7 +19,7 @@ from fastmcp import FastMCP
 from fastmcp.tools.function_tool import FunctionTool
 
 from opnsense_mcp.build_info import get_build_info
-from opnsense_mcp.server import get_opnsense_client
+from opnsense_mcp.server import describe_call, get_opnsense_client
 from opnsense_mcp.tools.shaper_audit import (
     AuditShaperConfigTool,
     ExplainShaperConfigTool,
@@ -115,7 +115,13 @@ def _make_handler(tool: Any):
     """
 
     async def handler(**kwargs: Any) -> str:
-        return str(await tool.execute(kwargs))
+        try:
+            return str(await tool.execute(kwargs))
+        except Exception as exc:
+            # FastMCP logs the frames, but it does not know about actions.
+            call = describe_call({tool.name: tool}, tool.name, kwargs)
+            logger.error("%s failed: %s", call, exc)
+            raise
 
     handler.__name__ = tool.name
     return handler

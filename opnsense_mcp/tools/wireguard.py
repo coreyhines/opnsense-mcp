@@ -26,6 +26,8 @@ import logging
 import re
 from typing import Any
 
+from opnsense_mcp.utils.safe_log import exception_summary
+
 logger = logging.getLogger(__name__)
 
 WG_SERVER = {
@@ -175,7 +177,7 @@ def networks_of(entries: list[str]) -> list[Any]:
         try:
             networks.append(ipaddress.ip_interface(entry).network)
         except ValueError:
-            logger.debug("unreadable tunnel address %r", entry)
+            logger.debug("unreadable tunnel address")
     return networks
 
 
@@ -349,7 +351,9 @@ class ListWgInstancesTool(_WgToolBase):
         except Exception as exc:  # noqa: BLE001
             # Not `logger.exception`: the traceback carries the same body the
             # message does, and only the message can be redacted.
-            logger.error("Failed to read WireGuard instances: %s", redact_keys(exc))
+            logger.error(
+                "Failed to read WireGuard instances: %s", exception_summary(exc)
+            )
             return {"status": "error", "error": redact_keys(exc)}
 
         by_uuid = {str(c.get("uuid", "")): c for c in clients}
@@ -505,7 +509,7 @@ class ListWgPeersTool(_WgToolBase):
             return {"status": "error", "error": redact_keys(exc)}
         except Exception as exc:  # noqa: BLE001
             # Not `logger.exception`: see ListWgInstancesTool.
-            logger.error("Failed to read WireGuard peers: %s", redact_keys(exc))
+            logger.error("Failed to read WireGuard peers: %s", exception_summary(exc))
             return {"status": "error", "error": redact_keys(exc)}
 
         enabled = {
@@ -1128,7 +1132,7 @@ class ReconcileWgTool(_WgToolBase):
             return {"status": "error", "error": redact_keys(exc)}
         except Exception as exc:  # noqa: BLE001
             # Not `logger.exception`: see ListWgInstancesTool.
-            logger.error("Failed to read WireGuard state: %s", redact_keys(exc))
+            logger.error("Failed to read WireGuard state: %s", exception_summary(exc))
             return {"status": "error", "error": redact_keys(exc)}
 
         results = [

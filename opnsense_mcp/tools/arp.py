@@ -160,9 +160,7 @@ class ARPTool:
                     try:
                         host_info = await self.client.resolve_host_info(search_query)
                     except Exception:
-                        logger.exception(
-                            "resolve_host_info failed for query '%s'", search_query
-                        )
+                        logger.exception("resolve_host_info failed")
                         host_info = {}
 
                     resolved_ip = (host_info or {}).get("ip")

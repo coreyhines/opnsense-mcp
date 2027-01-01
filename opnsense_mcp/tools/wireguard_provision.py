@@ -45,6 +45,7 @@ from opnsense_mcp.tools.wireguard_write import (
     _WgWriteBase,
     _write_error,
 )
+from opnsense_mcp.utils.safe_log import exception_summary
 
 logger = logging.getLogger(__name__)
 
@@ -481,7 +482,7 @@ class ProvisionWgPeerTool(_WgWriteBase):
             clients = await self._clients()
         except Exception as exc:  # noqa: BLE001
             # Not `logger.exception`: see ListWgInstancesTool.
-            logger.error("Failed to read WireGuard state: %s", redact_keys(exc))
+            logger.error("Failed to read WireGuard state: %s", exception_summary(exc))
             raise ProvisionError(f"could not read the current state: {exc}") from None
 
         instance = _pick_instance(servers, wanted)
@@ -589,7 +590,9 @@ class ProvisionWgPeerTool(_WgWriteBase):
             # The transport's wording for a body that says `result: failed` and
             # for a 4xx. A timeout or a 5xx leaves the outcome open.
             refused = str(exc).startswith(("API error:", "HTTP 4"))
-            logger.error("Failed to create WireGuard client: %s", redact_keys(exc))
+            logger.error(
+                "Failed to create WireGuard client: %s", exception_summary(exc)
+            )
             failure = {"status": "error", "error": redact_keys(exc)}
         if refused:
             return "", failure | {"created": False}

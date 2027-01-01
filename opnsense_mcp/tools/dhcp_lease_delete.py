@@ -6,6 +6,7 @@ from typing import Any
 from pydantic import BaseModel
 
 from opnsense_mcp.utils.api import OPNsenseClient
+from opnsense_mcp.utils.safe_log import shown_id
 
 logger = logging.getLogger(__name__)
 
@@ -175,7 +176,9 @@ class DHCPLeaseDeleteTool:
                                 f"{response.get('error', response)}"
                             )
                             errors.append(error_msg)
-                            logger.error(error_msg)
+                            logger.error(
+                                "IPv4 lease %s was not deleted", shown_id(lease_ip)
+                            )
                             continue
                         deleted_leases.append(
                             {
@@ -186,11 +189,13 @@ class DHCPLeaseDeleteTool:
                                 "status": "deleted",
                             }
                         )
-                        logger.info(f"Deleted IPv4 lease for IP: {lease_ip}")
+                        logger.info("Deleted IPv4 lease %s", shown_id(lease_ip))
                     except Exception as e:
                         error_msg = f"Failed to delete IPv4 lease {lease_ip}: {str(e)}"
                         errors.append(error_msg)
-                        logger.error(error_msg)
+                        logger.error(
+                            "Failed to delete IPv4 lease %s: %s", shown_id(lease_ip), e
+                        )
 
             # Delete matching IPv6 leases
             for lease in matching_v6:
@@ -205,7 +210,9 @@ class DHCPLeaseDeleteTool:
                                 f"{response.get('error', response)}"
                             )
                             errors.append(error_msg)
-                            logger.error(error_msg)
+                            logger.error(
+                                "IPv6 lease %s was not deleted", shown_id(lease_ip)
+                            )
                             continue
                         deleted_leases.append(
                             {
@@ -216,11 +223,13 @@ class DHCPLeaseDeleteTool:
                                 "status": "deleted",
                             }
                         )
-                        logger.info(f"Deleted IPv6 lease for IP: {lease_ip}")
+                        logger.info("Deleted IPv6 lease %s", shown_id(lease_ip))
                     except Exception as e:
                         error_msg = f"Failed to delete IPv6 lease {lease_ip}: {str(e)}"
                         errors.append(error_msg)
-                        logger.error(error_msg)
+                        logger.error(
+                            "Failed to delete IPv6 lease %s: %s", shown_id(lease_ip), e
+                        )
 
             # Return results
             result = {
