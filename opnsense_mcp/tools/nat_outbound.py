@@ -17,6 +17,7 @@ import logging
 from typing import Any
 
 from opnsense_mcp.utils.apply import ApplyError, run_apply
+from opnsense_mcp.utils.safe_log import shown_id
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -782,4 +783,4 @@ class FwPingTool(_NatToolBase):
                     "POST", f"{endpoint}/{job_id}", call_class="write"
                 )
             except Exception:  # noqa: BLE001 - cleanup is best effort
-                logger.warning("Could not %s ping job %s", endpoint, job_id)
+                logger.warning("Could not %s ping job %s", endpoint, shown_id(job_id))

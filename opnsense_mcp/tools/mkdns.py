@@ -5,6 +5,7 @@ import logging
 from typing import Any
 
 from opnsense_mcp.utils.api import OPNsenseClient, _record_type_for_server
+from opnsense_mcp.utils.safe_log import shown_id
 
 logger = logging.getLogger(__name__)
 
@@ -169,7 +170,7 @@ class MkdnsTool:
                         await self.client.del_host_override(uuid)
                     except Exception as rollback_error:
                         logger.exception(
-                            "Failed to roll back DNS host override %s", uuid
+                            "Failed to roll back DNS host override %s", shown_id(uuid)
                         )
                         return {
                             "status": "error",

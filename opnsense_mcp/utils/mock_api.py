@@ -11,6 +11,7 @@ from pathlib import Path
 from typing import Any
 
 from opnsense_mcp.utils.api import RequestError
+from opnsense_mcp.utils.safe_log import shown_endpoint
 
 logger = logging.getLogger(__name__)
 
@@ -508,7 +509,7 @@ class MockOPNsenseClient:
         **kwargs: Any,
     ) -> dict[str, Any]:
         """Stub for tools that call the real client's request helper."""
-        logger.debug("Mock _make_request: %s %s", method, endpoint)
+        logger.debug("Mock _make_request: %s %s", method, shown_endpoint(endpoint))
         if endpoint.startswith("/cake/"):
             # The mock firewall has no os-cake plugin.
             raise RequestError("HTTP 404: Endpoint not found")
@@ -529,7 +530,7 @@ class MockOPNsenseClient:
         logger.info(f"Mock API firewall_logs data keys: {log_keys}")
 
         logs = data.get("logs", [])
-        logger.info(f"Retrieved {len(logs)} raw logs, limit={limit}")
+        logger.info(f"Retrieved {len(logs)} raw logs")
         return logs[:limit] if limit else logs
 
     async def get_dhcpv4_leases(self):

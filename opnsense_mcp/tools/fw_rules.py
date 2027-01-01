@@ -228,7 +228,7 @@ class FwRulesTool:
             self._interface_groups_cache = groups
 
         except Exception as e:
-            logger.warning(f"Failed to get interface groups: {e}")
+            logger.warning("Failed to get interface groups: %s", e)
             return []
         else:
             return groups
@@ -264,7 +264,7 @@ class FwRulesTool:
             self._interface_aliases_cache = aliases
 
         except Exception as e:
-            logger.warning(f"Failed to get interface aliases: {e}")
+            logger.warning("Failed to get interface aliases: %s", e)
             return []
         else:
             return aliases

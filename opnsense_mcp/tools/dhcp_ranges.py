@@ -32,6 +32,7 @@ from opnsense_mcp.utils.mvc_merge import (
     merge_for_set,
     selected_keys,
 )
+from opnsense_mcp.utils.safe_log import shown_id
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -519,7 +520,9 @@ class SetDhcpRangeTool(_DnsmasqToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("DHCP range %s updated but not applied: %s", uuid, exc)
+                logger.warning(
+                    "DHCP range %s updated but not applied: %s", shown_id(uuid), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {
@@ -593,7 +596,9 @@ class RmDhcpRangeTool(_DnsmasqToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("DHCP range %s deleted but not applied: %s", uuid, exc)
+                logger.warning(
+                    "DHCP range %s deleted but not applied: %s", shown_id(uuid), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {
@@ -840,7 +845,9 @@ class RmDhcpOptionTool(_DnsmasqToolBase):
                 await self._reconfigure()
                 applied = True
             except ApplyError as exc:
-                logger.warning("DHCP option %s deleted but not applied: %s", uuid, exc)
+                logger.warning(
+                    "DHCP option %s deleted but not applied: %s", shown_id(uuid), exc
+                )
                 apply_error = str(exc)
 
         out: dict[str, Any] = {

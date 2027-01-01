@@ -26,6 +26,7 @@ from opnsense_mcp.utils.dhcp_provider import (
 )
 from opnsense_mcp.utils.dhcp_subnet_dns import Family, merge_slot_update
 from opnsense_mcp.utils.mvc_merge import merge_for_set
+from opnsense_mcp.utils.safe_log import shown_endpoint, shown_id
 
 requests.packages.urllib3.disable_warnings(InsecureRequestWarning)
 logger = logging.getLogger(__name__)
@@ -614,7 +615,7 @@ class OPNsenseClient:
             except requests.exceptions.RequestException as e:
                 raise RequestError(f"Request failed: {e!s}") from e
 
-        logger.debug(f"Making {method} request to {url}")
+        logger.debug("Making %s request to %s", method, shown_endpoint(endpoint))
         loop = asyncio.get_running_loop()
         return await loop.run_in_executor(None, _do_request)
 
@@ -777,7 +778,7 @@ class OPNsenseClient:
     ) -> dict[str, Any]:
         """Add a new firewall rule."""
         try:
-            logger.debug(f"Creating firewall rule: {rule_data}")
+            logger.debug("Creating firewall rule with %d fields", len(rule_data))
             payload = {"rule": _firewall_rule_inner_for_add_api(rule_data)}
             response = await self._make_request(
                 "POST",
@@ -803,7 +804,7 @@ class OPNsenseClient:
             logger.exception("Failed to add firewall rule")
             raise RequestError(f"Failed to add firewall rule: {e!s}") from e
         else:
-            logger.info(f"Successfully created firewall rule with UUID: {rule_uuid}")
+            logger.info("Successfully created firewall rule %s", shown_id(rule_uuid))
             return {"uuid": rule_uuid, "result": "success"}
 
     async def get_firewall_rule(self: "OPNsenseClient", uuid: str) -> dict[str, Any]:
@@ -827,7 +828,11 @@ class OPNsenseClient:
         payload here would reset every field the caller did not restate.
         """
         try:
-            logger.debug(f"Updating firewall rule {uuid} with data: {rule_data}")
+            logger.debug(
+                "Updating firewall rule %s with %d fields",
+                shown_id(uuid),
+                len(rule_data),
+            )
             node = await self.get_firewall_rule(uuid)
             merged = merge_for_set(node, _firewall_rule_overrides_for_set(rule_data))
             response = await self._make_request(
@@ -847,13 +852,13 @@ class OPNsenseClient:
             logger.exception("Failed to update firewall rule")
             raise RequestError(f"Failed to update firewall rule: {e!s}") from e
         else:
-            logger.info(f"Successfully updated firewall rule {uuid}")
+            logger.info("Successfully updated firewall rule %s", shown_id(uuid))
             return {"uuid": uuid, "result": "success"}
 
     async def delete_firewall_rule(self: "OPNsenseClient", uuid: str) -> dict[str, Any]:
         """Delete a firewall rule."""
         try:
-            logger.debug(f"Deleting firewall rule {uuid}")
+            logger.debug("Deleting firewall rule %s", shown_id(uuid))
             response = await self._make_request(
                 "POST",
                 f"{ENDPOINTS['firewall']['del_rule']}/{uuid}",
@@ -870,7 +875,7 @@ class OPNsenseClient:
             logger.exception("Failed to delete firewall rule")
             raise RequestError(f"Failed to delete firewall rule: {e!s}") from e
         else:
-            logger.info(f"Successfully deleted firewall rule {uuid}")
+            logger.info("Successfully deleted firewall rule %s", shown_id(uuid))
             return {"result": "success"}
 
     async def toggle_firewall_rule(
@@ -879,7 +884,7 @@ class OPNsenseClient:
         """Enable or disable a firewall rule."""
         try:
             status = "1" if enabled else "0"
-            logger.debug(f"Setting firewall rule {uuid} enabled status to {enabled}")
+            logger.debug("Setting firewall rule %s enabled=%s", shown_id(uuid), status)
             response = await self._make_request(
                 "POST",
                 f"{ENDPOINTS['firewall']['toggle_rule']}/{uuid}/{status}",
@@ -907,7 +912,9 @@ class OPNsenseClient:
             raise RequestError(f"Failed to toggle firewall rule: {e!s}") from e
         else:
             logger.info(
-                f"Set firewall rule {uuid} enabled={enabled}",
+                "Set firewall rule %s enabled=%s",
+                shown_id(uuid),
+                status,
             )
             return {
                 "uuid": uuid,
@@ -1062,7 +1069,7 @@ class OPNsenseClient:
                 elif resp.status_code == 404:
                     logger.debug(f"{name} endpoint {ep} not found (404)")
             except Exception as e:
-                logger.warning(f"Error probing {name} endpoint {ep}: {e}")
+                logger.warning("Error probing %s endpoint %s: %s", name, ep, e)
         logger.warning(
             f"No working endpoint found for {name}, will always return empty list.",
         )
@@ -1317,7 +1324,7 @@ class OPNsenseClient:
         except FirewallLogsFetchError:
             raise
         except Exception as e:
-            logger.warning(f"Error fetching firewall logs: {e}")
+            logger.warning("Error fetching firewall logs: %s", e)
             raise FirewallLogsFetchError(f"Error fetching firewall logs: {e}") from e
 
     async def get_pf_states(

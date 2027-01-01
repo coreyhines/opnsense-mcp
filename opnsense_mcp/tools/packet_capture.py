@@ -728,7 +728,7 @@ class PacketCaptureTool2:
         """Execute packet capture operations with automatic error detection and correction."""
         action = params.get("action", "start")
 
-        logger.debug("Packet capture execute called with params: %s", params)
+        logger.debug("Packet capture execute called with %d params", len(params))
 
         # Special action for diagnostics
         if action == "diagnose":
@@ -747,11 +747,11 @@ class PacketCaptureTool2:
                 "stream", True
             )  # Default to stream for immediate results
 
-            logger.debug("Packet capture duration=%s type=%s", duration, type(duration))
+            logger.debug("Packet capture duration type=%s", type(duration))
 
             # Validate duration
             if duration <= 0 or duration > 3600:
-                logger.debug("Duration validation failed: %s", duration)
+                logger.debug("Duration validation failed")
                 return {
                     "status": "error",
                     "error": f"Invalid duration: {duration}. Must be between 1 and 3600 seconds.",

@@ -4,6 +4,7 @@ import logging
 from typing import Any
 
 from opnsense_mcp.utils.api import OPNsenseClient
+from opnsense_mcp.utils.safe_log import shown_id
 
 logger = logging.getLogger(__name__)
 
@@ -93,7 +94,9 @@ class ToggleFwRuleTool:
                 await self.client.apply_firewall_changes()
                 applied = True
             except Exception as e:  # noqa: BLE001 - surfaced as apply_error
-                logger.warning("Rule %s toggled but not applied: %s", rule_uuid, e)
+                logger.warning(
+                    "Rule %s toggled but not applied: %s", shown_id(rule_uuid), e
+                )
                 apply_error = str(e)
 
         out: dict[str, Any] = {

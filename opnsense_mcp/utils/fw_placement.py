@@ -27,6 +27,8 @@ import logging
 import re
 from typing import Any
 
+from opnsense_mcp.utils.safe_log import shown_id
+
 logger = logging.getLogger(__name__)
 
 GROUP_SEARCH = "/api/firewall/group/search_item"
@@ -367,7 +369,7 @@ async def check_placement(client: Any, rule_uuid: str) -> dict[str, Any]:
         if len(shadows) > MAX_LISTED:
             result["shadowed_by_total"] = len(shadows)
     except Exception as exc:  # noqa: BLE001 - reported as ran: False
-        logger.warning("Placement check for %s failed: %s", rule_uuid, exc)
+        logger.warning("Placement check for %s failed: %s", shown_id(rule_uuid), exc)
         return {"ran": False, "error": str(exc)}
     return result
 

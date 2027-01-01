@@ -22,6 +22,7 @@ import logging
 from typing import Any
 
 from opnsense_mcp.utils.apply import ApplyError, run_apply
+from opnsense_mcp.utils.safe_log import shown_id
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -716,7 +717,9 @@ class ReconcileNptTool(_V6ToolBase):
                     json={"rule": payload},
                 )
             except Exception as exc:  # noqa: BLE001
-                logger.exception("Failed to rewrite NPT rule %s", result["uuid"])
+                logger.exception(
+                    "Failed to rewrite NPT rule %s", shown_id(result["uuid"])
+                )
                 result["rewritten"] = False
                 result["error"] = str(exc)
                 continue

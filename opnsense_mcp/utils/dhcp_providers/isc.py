@@ -4,6 +4,8 @@ import logging
 from collections.abc import Callable, Coroutine
 from typing import Any
 
+from opnsense_mcp.utils.safe_log import shown_id
+
 logger = logging.getLogger(__name__)
 
 MakeRequestFn = Callable[..., Coroutine[Any, Any, dict[str, Any] | list[Any]]]
@@ -88,7 +90,7 @@ class ISCProvider:
             response = await self._request("POST", f"{self.V4_DELETE_ENDPOINT}/{ip}")
             return response if isinstance(response, dict) else {"status": "ok"}
         except Exception as exc:
-            logger.exception("ISC: failed to delete DHCPv4 lease %s", ip)
+            logger.exception("ISC: failed to delete DHCPv4 lease %s", shown_id(ip))
             return {"status": "error", "error": str(exc)}
 
     async def delete_v6_lease(self, ip: str) -> dict[str, Any]:
@@ -97,7 +99,7 @@ class ISCProvider:
             response = await self._request("POST", f"{self.V6_DELETE_ENDPOINT}/{ip}")
             return response if isinstance(response, dict) else {"status": "ok"}
         except Exception as exc:
-            logger.exception("ISC: failed to delete DHCPv6 lease %s", ip)
+            logger.exception("ISC: failed to delete DHCPv6 lease %s", shown_id(ip))
             return {"status": "error", "error": str(exc)}
 
     async def move_host(
