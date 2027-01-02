@@ -39,7 +39,7 @@ def _client(
             if key in endpoint:
                 if isinstance(value, Exception):
                     raise value
-                return value
+                return value() if callable(value) else value
         return {}
 
     client._make_request = AsyncMock(side_effect=fake)
@@ -119,10 +119,12 @@ async def test_a_mismatched_device_argument_is_reported() -> None:
 async def test_a_failed_apply_on_delete_keeps_status_success() -> None:
     """rm_loopback ran reconfigure inside the write try, so an apply failure
     reported the delete as failed — the wave 2 defect, unfixed on this path."""
+    listings = [LO_DEVICES, {"rows": [], "total": 0}]
     client, calls = _client(
         {
-            "loopback_settings/search_item": LO_DEVICES,
+            "loopback_settings/search_item": lambda: listings.pop(0),
             "assignment/search_item": {"rows": [], "total": 0},
+            "overview/export": [{"device": "ax1", "identifier": "wan"}],
             "reconfigure": {"status": "failed"},
         }
     )
@@ -297,7 +299,7 @@ def test_run_apply_does_not_relabel_a_programming_error_as_apply_miss() -> None:
 async def test_device_resolution_refuses_when_the_listing_is_truncated() -> None:
     """rowCount caps the search; if total exceeds the rows returned, the device
     might be past the cap and _device_name would wrongly say "not found",
-    or _assignments_using would miss a holder and orphan the assignment."""
+    or the assignment check would miss a holder and orphan the assignment."""
     from opnsense_mcp.tools.ipv6_stack import RmLoopbackTool
 
     client, _ = _client(

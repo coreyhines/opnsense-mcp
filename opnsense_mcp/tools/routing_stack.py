@@ -33,10 +33,14 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from collections.abc import Callable
 
-from opnsense_mcp.tools.ipv6_stack import _refuse_if_truncated, _TruncatedListingError
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.interface_overview import overview_entries
 from opnsense_mcp.utils.mvc_merge import flatten_mvc_node
+from opnsense_mcp.utils.search_listing import (
+    INTERFACE_OVERVIEW,
+    delete_device,
+    refuse_if_assigned,
+)
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -67,9 +71,6 @@ ROUTE = {
     "delete": "/api/routes/routes/delroute",
     "reconfigure": "/api/routes/routes/reconfigure",
 }
-
-INTERFACE_OVERVIEW = "/api/interfaces/overview/export"
-ASSIGNMENT_SEARCH = "/api/interfaces/assignment/search_item"
 
 # search_gateway mixes live monitoring into the configuration row.
 _GATEWAY_CONFIG_FIELDS = (
@@ -347,51 +348,18 @@ class RmVlanTool(_RoutingToolBase):
                         f"whether an interface uses it; not deleted"
                     ),
                 }
-            # The assignment model is authoritative: overview can miss a row
-            # or name the device differently, and a false negative deletes an
-            # assigned device, leaving a locked orphan interface. Overview
-            # stays as a second check.
-            assignments = await self.client._make_request(
-                "POST",
-                ASSIGNMENT_SEARCH,
-                json={"current": 1, "rowCount": 5000},
-            )
-            _refuse_if_truncated(assignments, "interface assignments")
-            listed = assignments.get("rows") if isinstance(assignments, dict) else None
-            if not isinstance(listed, list) or not all(
-                isinstance(r, dict) and "if" in r for r in listed
-            ):
-                return {
-                    "status": "error",
-                    "error": "the interface assignments could not be read",
-                }
-            assigned = [r.get("uuid", "") for r in listed if r["if"] == device]
-            if not assigned:
-                overview = await self.client._make_request("GET", INTERFACE_OVERVIEW)
-                assigned = [
-                    entry.get("identifier", "")
-                    for entry in overview_entries(overview)
-                    if entry.get("device") == device
-                ]
+            assigned = await refuse_if_assigned(self.client, device)
             if assigned:
-                return {
-                    "status": "error",
-                    "error": (
-                        f"{device} is assigned to interface {', '.join(assigned)}. "
-                        f"Unassign it first; deleting the device would take the "
-                        f"interface with it."
-                    ),
-                    "assigned_to": assigned,
-                }
-
-            await self.client._make_request(
-                "POST", f"{VLAN['delete']}/{uuid}", call_class="write", json={}
-            )
-        except _TruncatedListingError as exc:
-            return {"status": "error", "error": str(exc)}
+                return assigned
         except Exception as exc:  # noqa: BLE001
             logger.exception("Failed to delete VLAN")
             return {"status": "error", "error": str(exc)}
+
+        unfinished = await delete_device(
+            self.client, f"{VLAN['delete']}/{uuid}", VLAN["search"], "VLANs", uuid
+        )
+        if unfinished:
+            return unfinished
 
         # Apply sits outside the write try: a refused reconfigure is not a
         # failed delete. Kernel VLAN devices stay until reconfigure runs.

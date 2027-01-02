@@ -13,10 +13,13 @@ being drivable exactly where it got interesting.
 from __future__ import annotations
 
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+
+if TYPE_CHECKING:
+    from collections.abc import Callable
 
 from opnsense_mcp.tools.bgp import SetBgpGlobalTool
 from opnsense_mcp.tools.ipv6_stack import MkLoopbackTool, RmLoopbackTool
@@ -70,6 +73,15 @@ def _stub(client: OPNsenseClient, responses: dict[str, Any]) -> list[dict[str, A
     return calls
 
 
+def _listed_then_gone(uuid: str) -> Callable[[], dict[str, Any]]:
+    """Loopback listings before and after the delete."""
+    listings = [
+        {"rows": [{"uuid": uuid, "deviceId": "9"}], "total": 1},
+        {"rows": [], "total": 0},
+    ]
+    return lambda: listings.pop(0)
+
+
 # --- the missing deletes ---------------------------------------------------
 
 
@@ -96,10 +108,9 @@ async def test_rm_loopback_deletes_once_confirmed() -> None:
     calls = _stub(
         client,
         {
-            "loopback_settings/search_item": {
-                "rows": [{"uuid": LOOPBACK_UUID, "deviceId": "9"}]
-            },
-            "assignment/search_item": {"rows": []},
+            "loopback_settings/search_item": _listed_then_gone(LOOPBACK_UUID),
+            "assignment/search_item": {"rows": [], "total": 0},
+            "overview/export": [{"device": "ax1", "identifier": "wan"}],
         },
     )
 
@@ -277,7 +288,8 @@ ASSIGNED_ROWS = {
     "rows": [
         {"uuid": "opt12", "descr": "probe_lo", "if": "lo1", "lock": "1"},
         {"uuid": "wan", "descr": "WAN", "if": "ax1", "lock": "1"},
-    ]
+    ],
+    "total": 2,
 }
 
 
@@ -341,10 +353,9 @@ async def test_deleting_an_unassigned_loopback_proceeds() -> None:
     calls = _stub(
         client,
         {
-            "loopback_settings/search_item": {
-                "rows": [{"uuid": "lo-uuid", "deviceId": "9"}]
-            },
-            "assignment/search_item": {"rows": []},
+            "loopback_settings/search_item": _listed_then_gone("lo-uuid"),
+            "assignment/search_item": {"rows": [], "total": 0},
+            "overview/export": [{"device": "ax1", "identifier": "wan"}],
         },
     )
 

@@ -377,7 +377,8 @@ async def test_rm_gif_refuses_while_assigned() -> None:
             return {
                 "rows": [
                     {"if": "gif0", "identifier": "opt5", "uuid": "asn-uuid"},
-                ]
+                ],
+                "total": 1,
             }
         raise AssertionError(endpoint)
 
@@ -399,12 +400,15 @@ async def test_rm_gif_refuses_while_assigned() -> None:
 @pytest.mark.asyncio
 async def test_rm_gif_deletes_once_confirmed() -> None:
     client = AsyncMock()
+    listings = [{"rows": [GIF_ROW], "total": 1}, {"rows": [], "total": 0}]
 
     async def fake(method, endpoint, **kwargs):
         if "gif_settings/search" in endpoint:
-            return {"rows": [GIF_ROW]}
+            return listings.pop(0)
         if "assignment/search" in endpoint:
-            return {"rows": []}
+            return {"rows": [], "total": 0}
+        if "overview/export" in endpoint:
+            return [{"device": "ax1", "identifier": "wan"}]
         if "del_item" in endpoint:
             return {"result": "deleted"}
         raise AssertionError(endpoint)

@@ -23,6 +23,7 @@ from typing import Any
 
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.safe_log import shown_id
+from opnsense_mcp.utils.search_listing import delete_device, refuse_if_assigned
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -1241,27 +1242,13 @@ class RmLoopbackTool(_V6ToolBase):
                 return f"lo{number}" if number.isdigit() else number
         return ""
 
-    async def _assignments_using(self, device: str) -> list[str]:
-        """Which assigned interfaces point at this device."""
-        rows = await self.client._make_request(
-            "POST",
-            "/api/interfaces/assignment/search_item",
-            json={"current": 1, "rowCount": 5000},
-        )
-        _refuse_if_truncated(rows, "interface assignments")
-        return [
-            r.get("uuid", "")
-            for r in (rows.get("rows", []) if isinstance(rows, dict) else [])
-            if r.get("if") == device
-        ]
-
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Delete once confirmed.
 
         Exists because mk_loopback did not have one, which left deleting a
         device as a hand-written request against a uuid read some time earlier.
-        A device that is still assigned to an interface cannot be removed, and
-        the API says so rather than cascading.
+        The API deletes a loopback even while an interface is assigned to it,
+        which leaves that interface without a device, so the check is here.
         """
         params = params or {}
         if not self.client:
@@ -1309,36 +1296,22 @@ class RmLoopbackTool(_V6ToolBase):
                     ),
                 }
 
-            try:
-                holders = await self._assignments_using(device)
-            except _TruncatedListingError as exc:
-                return {"status": "error", "error": str(exc)}
-            if holders:
-                return {
-                    "status": "error",
-                    "error": (
-                        f"{device} is still assigned to {', '.join(holders)}. "
-                        f"Deleting it would leave that assignment pointing at "
-                        f"nothing. Unassign first: the interface is locked, so "
-                        f"clear its lock before removing it."
-                    ),
-                }
-
-            result = await self.client._make_request(
-                "POST", f"{LOOPBACK['delete']}/{uuid}", call_class="write", json={}
-            )
+            assigned = await refuse_if_assigned(self.client, device)
+            if assigned:
+                return assigned
         except Exception as exc:  # noqa: BLE001
             logger.exception("Failed to delete loopback device")
             return {"status": "error", "error": str(exc)}
 
-        if isinstance(result, dict) and result.get("result") == "not found":
-            return {
-                "status": "error",
-                "error": (
-                    f"no loopback device with uuid {uuid}. It may already be gone, "
-                    f"or the uuid came from an older listing."
-                ),
-            }
+        unfinished = await delete_device(
+            self.client,
+            f"{LOOPBACK['delete']}/{uuid}",
+            LOOPBACK["search"],
+            "loopback devices",
+            uuid,
+        )
+        if unfinished:
+            return unfinished
 
         # Apply as a separate, checked phase — not inside the write's try, where
         # a reconfigure failure was reported as the delete having failed.
