@@ -19,7 +19,9 @@ _HOSTNAME_RE = re.compile(
     r"[a-zA-Z]{2,63}$"
 )
 
-_UNBOUND_CONTROL = "/usr/local/sbin/unbound-control"
+# The running config. Without -c, unbound-control reads its built-in default
+# file, where remote control is off. OPNsense's own scripts pass the same path.
+_UNBOUND_CONTROL = "/usr/local/sbin/unbound-control -c /var/unbound/unbound.conf"
 
 
 class FlushDnsTool:
