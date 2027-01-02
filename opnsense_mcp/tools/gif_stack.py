@@ -8,7 +8,7 @@ from typing import Any
 
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.mvc_merge import merge_for_set
-from opnsense_mcp.utils.search_listing import read_listing, unproven_delete
+from opnsense_mcp.utils.search_listing import delete_device, refuse_if_assigned
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -756,27 +756,9 @@ class RmGifTool(_GifToolBase):
                     "error": f"GIF {uuid} has no device name; cannot check assignments",
                 }
 
-            assignment_rows = await read_listing(
-                self.client, ASSIGNMENT["search"], "interface assignments", "if"
-            )
-            holders = [
-                r.get("identifier") or r.get("uuid")
-                for r in assignment_rows
-                if r["if"] == device
-            ]
-            if holders:
-                return {
-                    "status": "error",
-                    "error": (
-                        f"{device} is assigned to interface {', '.join(holders)}. "
-                        f"Unassign it first; deleting the device would take the "
-                        f"interface with it."
-                    ),
-                }
-
-            result = await self.client._make_request(
-                "POST", f"{GIF['delete']}/{uuid}", call_class="write", json={}
-            )
+            assigned = await refuse_if_assigned(self.client, device)
+            if assigned:
+                return assigned
         except _TruncatedListingError as exc:
             return {"status": "error", "error": str(exc)}
         except Exception as exc:  # noqa: BLE001
@@ -785,20 +767,11 @@ class RmGifTool(_GifToolBase):
             logger.exception("Failed to delete GIF")
             return {"status": "error", "error": str(exc)}
 
-        if isinstance(result, dict) and result.get("result") == "not found":
-            return {
-                "status": "error",
-                "error": (
-                    f"no GIF device with uuid {uuid}. It may already be gone, "
-                    f"or the uuid came from an older listing."
-                ),
-            }
-
-        unproven = await unproven_delete(
-            self.client, GIF["search"], "GIF devices", uuid
+        unfinished = await delete_device(
+            self.client, f"{GIF['delete']}/{uuid}", GIF["search"], "GIF devices", uuid
         )
-        if unproven:
-            return unproven
+        if unfinished:
+            return unfinished
 
         applied, apply_error = await self._apply(params, GIF["reconfigure"], "GIF")
         out: dict[str, Any] = {

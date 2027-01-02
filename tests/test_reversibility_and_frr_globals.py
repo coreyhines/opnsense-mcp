@@ -110,6 +110,7 @@ async def test_rm_loopback_deletes_once_confirmed() -> None:
         {
             "loopback_settings/search_item": _listed_then_gone(LOOPBACK_UUID),
             "assignment/search_item": {"rows": [], "total": 0},
+            "overview/export": [{"device": "ax1", "identifier": "wan"}],
         },
     )
 
@@ -354,6 +355,7 @@ async def test_deleting_an_unassigned_loopback_proceeds() -> None:
         {
             "loopback_settings/search_item": _listed_then_gone("lo-uuid"),
             "assignment/search_item": {"rows": [], "total": 0},
+            "overview/export": [{"device": "ax1", "identifier": "wan"}],
         },
     )
 

@@ -1,9 +1,14 @@
-"""Read a whole ``search_item`` listing, and prove a delete with one."""
+"""Read whole ``search_item`` listings, and delete an interface device safely."""
 
 from __future__ import annotations
 
 import logging
 from typing import Any
+
+from opnsense_mcp.utils.interface_overview import overview_entries
+
+ASSIGNMENT_SEARCH = "/api/interfaces/assignment/search_item"
+INTERFACE_OVERVIEW = "/api/interfaces/overview/export"
 
 logger = logging.getLogger(__name__)
 
@@ -34,15 +39,71 @@ async def read_listing(
     return rows
 
 
-async def unproven_delete(
-    client: Any, endpoint: str, what: str, uuid: str
-) -> dict[str, Any] | None:
-    """Return None when a fresh listing shows ``uuid`` gone, else the error result.
+async def refuse_if_assigned(client: Any, device: str) -> dict[str, Any] | None:
+    """Return the error result while an interface uses ``device``, else None.
 
-    An HTTP 200 answer to the delete, even an empty one, is no proof.
+    Raises when either source cannot be read. Both are needed: the overview
+    lists only devices that exist on the system, and the assignment listing
+    leaves out an interface whose removal is not applied yet, while config.xml
+    still assigns it.
     """
+    rows = await read_listing(client, ASSIGNMENT_SEARCH, "interface assignments", "if")
+    holders = [str(row.get("uuid") or "unknown") for row in rows if row["if"] == device]
+    if not holders:
+        overview = await client._make_request("GET", INTERFACE_OVERVIEW)
+        # An empty identifier is how the overview lists an unassigned device.
+        # A missing or odd one proves nothing, so it refuses.
+        holders = [
+            str(entry.get("identifier") or "unknown")
+            for entry in overview_entries(overview)
+            if entry.get("device") == device and entry.get("identifier") != ""
+        ]
+    if not holders:
+        return None
+    return {
+        "status": "error",
+        "error": (
+            f"{device} is assigned to interface {', '.join(holders)}. Deleting it "
+            f"would leave that interface without a device. Unassign it first "
+            f"(clear the interface's lock if it has one) and apply the interface "
+            f"change: an unassign that is not applied yet still counts."
+        ),
+        "assigned_to": holders,
+    }
+
+
+async def delete_device(
+    client: Any, delete: str, search: str, what: str, uuid: str
+) -> dict[str, Any] | None:
+    """Post the delete. None when it is proven and may be applied, else the result.
+
+    An HTTP 200 answer, even an empty one, does not prove a delete, and a
+    timeout does not disprove one. A fresh listing decides in both cases.
+    """
+    failure = ""
     try:
-        rows = await read_listing(client, endpoint, what, "uuid")
+        answer = await client._make_request("POST", delete, call_class="write", json={})
+    except Exception as exc:  # noqa: BLE001
+        logger.warning("The delete request failed: %s", exc)
+        failure = str(exc) or type(exc).__name__
+    else:
+        if isinstance(answer, dict) and answer.get("result") == "not found":
+            return {
+                "status": "error",
+                "uuid": uuid,
+                "deleted": False,
+                "applied": False,
+                "error": (
+                    f"{uuid} is not among the {what}. It may already be gone, or "
+                    f"the uuid came from an older listing."
+                ),
+            }
+
+    sent = (
+        f"the delete request failed ({failure})" if failure else "the delete was sent"
+    )
+    try:
+        rows = await read_listing(client, search, what, "uuid")
     except Exception as exc:  # noqa: BLE001
         logger.warning("Delete sent but not verified: %s", exc)
         return {
@@ -51,7 +112,7 @@ async def unproven_delete(
             "verified": False,
             "applied": False,
             "error": (
-                f"the delete was sent, but its result is unknown: {exc}. "
+                f"{sent}, and it is unknown whether {uuid} is gone: {exc}. "
                 f"List the {what} before trying again."
             ),
         }
@@ -61,6 +122,21 @@ async def unproven_delete(
             "uuid": uuid,
             "deleted": False,
             "applied": False,
-            "error": f"the firewall still lists {uuid} after the delete",
+            "error": (
+                f"{sent}, and the firewall still lists {uuid}. "
+                f"List the {what} again before trying again."
+            ),
+        }
+    if failure:
+        return {
+            "status": "success",
+            "uuid": uuid,
+            "deleted": True,
+            "applied": False,
+            "delete_error": failure,
+            "note": (
+                f"The delete request failed, but {uuid} is gone from the {what}. "
+                f"The change was not applied, also when apply was asked for."
+            ),
         }
     return None

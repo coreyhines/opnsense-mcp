@@ -407,6 +407,8 @@ async def test_rm_gif_deletes_once_confirmed() -> None:
             return listings.pop(0)
         if "assignment/search" in endpoint:
             return {"rows": [], "total": 0}
+        if "overview/export" in endpoint:
+            return [{"device": "ax1", "identifier": "wan"}]
         if "del_item" in endpoint:
             return {"result": "deleted"}
         raise AssertionError(endpoint)

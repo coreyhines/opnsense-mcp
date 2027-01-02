@@ -62,12 +62,17 @@ VLAN_ROWS = {
             "tag": "2",
             "pcp": "0",
             "descr": "wired",
-            "vlanif": "ax0_vlan2 [VLAN2office]",
+            "vlanif": "ax0_vlan2",
         }
     ],
     "total": 1,
 }
 
+# The firewall adds the interface name to the device of an assigned VLAN.
+ASSIGNED_VLAN_ROWS = {
+    "rows": [VLAN_ROWS["rows"][0] | {"vlanif": "ax0_vlan2 [VLAN2office]"}],
+    "total": 1,
+}
 NO_VLANS = {"rows": [], "total": 0}
 OTHER_ASSIGNMENTS = {"rows": [{"uuid": "wan", "if": "ax1"}], "total": 1}
 
@@ -217,7 +222,7 @@ async def test_rm_vlan_refuses_while_assigned() -> None:
     _stub(
         client,
         {
-            "search_item": VLAN_ROWS,
+            "search_item": ASSIGNED_VLAN_ROWS,
             "overview/export": [{"device": "ax0_vlan2", "identifier": "opt2"}],
         },
     )
@@ -255,7 +260,7 @@ async def test_rm_vlan_refuses_when_only_the_assignment_model_lists_it() -> None
                 ],
                 "total": 2,
             },
-            "search_item": VLAN_ROWS,
+            "search_item": ASSIGNED_VLAN_ROWS,
             "overview/export": OTHER_INTERFACES,
         },
     )
