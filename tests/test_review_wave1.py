@@ -21,7 +21,10 @@ from opnsense_mcp.tools.interface_address import (
 from opnsense_mcp.tools.ipv6_stack import RmLoopbackTool
 from opnsense_mcp.utils.api import OPNsenseClient
 
-ASSIGNED = {"rows": [{"uuid": "opt12", "descr": "lo", "if": "lo1", "lock": "1"}]}
+ASSIGNED = {
+    "rows": [{"uuid": "opt12", "descr": "lo", "if": "lo1", "lock": "1"}],
+    "total": 1,
+}
 MODEL_26_7 = {
     "interface": {
         "descr": "",

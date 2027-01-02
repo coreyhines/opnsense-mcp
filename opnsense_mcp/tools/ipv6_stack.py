@@ -23,6 +23,7 @@ from typing import Any
 
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.safe_log import shown_id
+from opnsense_mcp.utils.search_listing import read_listing, unproven_delete
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -1243,17 +1244,13 @@ class RmLoopbackTool(_V6ToolBase):
 
     async def _assignments_using(self, device: str) -> list[str]:
         """Which assigned interfaces point at this device."""
-        rows = await self.client._make_request(
-            "POST",
+        rows = await read_listing(
+            self.client,
             "/api/interfaces/assignment/search_item",
-            json={"current": 1, "rowCount": 5000},
+            "interface assignments",
+            "if",
         )
-        _refuse_if_truncated(rows, "interface assignments")
-        return [
-            r.get("uuid", "")
-            for r in (rows.get("rows", []) if isinstance(rows, dict) else [])
-            if r.get("if") == device
-        ]
+        return [r.get("uuid", "") for r in rows if r["if"] == device]
 
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Delete once confirmed.
@@ -1309,10 +1306,7 @@ class RmLoopbackTool(_V6ToolBase):
                     ),
                 }
 
-            try:
-                holders = await self._assignments_using(device)
-            except _TruncatedListingError as exc:
-                return {"status": "error", "error": str(exc)}
+            holders = await self._assignments_using(device)
             if holders:
                 return {
                     "status": "error",
@@ -1339,6 +1333,12 @@ class RmLoopbackTool(_V6ToolBase):
                     f"or the uuid came from an older listing."
                 ),
             }
+
+        unproven = await unproven_delete(
+            self.client, LOOPBACK["search"], "loopback devices", uuid
+        )
+        if unproven:
+            return unproven
 
         # Apply as a separate, checked phase — not inside the write's try, where
         # a reconfigure failure was reported as the delete having failed.

@@ -8,6 +8,7 @@ from typing import Any
 
 from opnsense_mcp.utils.apply import ApplyError, run_apply
 from opnsense_mcp.utils.mvc_merge import merge_for_set
+from opnsense_mcp.utils.search_listing import read_listing, unproven_delete
 from opnsense_mcp.utils.shaper_write_helpers import (
     issue_delete_confirm_token,
     validate_delete_confirm_token,
@@ -755,11 +756,13 @@ class RmGifTool(_GifToolBase):
                     "error": f"GIF {uuid} has no device name; cannot check assignments",
                 }
 
-            assignment_rows = await self._assignment_rows()
+            assignment_rows = await read_listing(
+                self.client, ASSIGNMENT["search"], "interface assignments", "if"
+            )
             holders = [
                 r.get("identifier") or r.get("uuid")
                 for r in assignment_rows
-                if (r.get("if") or "") == device
+                if r["if"] == device
             ]
             if holders:
                 return {
@@ -790,6 +793,12 @@ class RmGifTool(_GifToolBase):
                     f"or the uuid came from an older listing."
                 ),
             }
+
+        unproven = await unproven_delete(
+            self.client, GIF["search"], "GIF devices", uuid
+        )
+        if unproven:
+            return unproven
 
         applied, apply_error = await self._apply(params, GIF["reconfigure"], "GIF")
         out: dict[str, Any] = {
