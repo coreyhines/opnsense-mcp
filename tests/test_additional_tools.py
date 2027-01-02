@@ -115,6 +115,49 @@ async def test_flush_dns_success_and_error_paths(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("name", ["host.example.com", "157.2.0.192.in-addr.arpa"])
+async def test_flush_dns_names_the_config_of_the_running_unbound(
+    monkeypatch: pytest.MonkeyPatch, name: str
+) -> None:
+    """Without -c, unbound-control reads a default file with control off (#194)."""
+    commands: list[str] = []
+
+    def run(command: str) -> dict[str, object]:
+        commands.append(command)
+        return {"success": True, "stdout": "ok", "stderr": "", "exit_code": 0}
+
+    tool = FlushDnsTool(AsyncMock())
+    monkeypatch.setattr(tool._ssh, "execute_command", run)
+    result = await tool.execute({"hostname": name})
+    assert result["status"] == "success"
+    assert commands == [
+        f"/usr/local/sbin/unbound-control -c /var/unbound/unbound.conf flush {name}"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_flush_dns_reports_a_failed_flush(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tool = FlushDnsTool(AsyncMock())
+    refused = "error: connect: Connection refused for 127.0.0.1 port 953"
+    monkeypatch.setattr(
+        tool._ssh,
+        "execute_command",
+        lambda _cmd: {
+            "success": False,
+            "stdout": "",
+            "stderr": refused,
+            "exit_code": 1,
+        },
+    )
+    result = await tool.execute({"hostname": "host.example.com"})
+    assert result["status"] == "error"
+    assert result["error"] == refused
+    assert "applied" not in result
+
+
+@pytest.mark.asyncio
 async def test_set_and_toggle_fw_rule_success_and_error_paths() -> None:
     client = AsyncMock()
     client.update_firewall_rule.return_value = {"status": "ok"}
