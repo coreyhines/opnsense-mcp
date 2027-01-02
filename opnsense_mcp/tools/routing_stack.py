@@ -318,6 +318,20 @@ class RmVlanTool(_RoutingToolBase):
         "required": ["uuid"],
     }
 
+    async def _vlan_listed(self, uuid: str) -> bool:
+        """Whether a fresh, complete VLAN listing holds this uuid, or ValueError."""
+        data = await self.client._make_request(
+            "POST", VLAN["search"], json={"current": 1, "rowCount": 5000}
+        )
+        rows = data.get("rows") if isinstance(data, dict) else None
+        if (
+            not isinstance(rows, list)
+            or data.get("total") != len(rows)
+            or not all(isinstance(row, dict) and row.get("uuid") for row in rows)
+        ):
+            raise ValueError("the VLAN listing is incomplete or has an unknown shape")
+        return any(row["uuid"] == uuid for row in rows)
+
     async def execute(self, params: dict[str, Any] | None = None) -> dict[str, Any]:
         """Delete the device once confirmed, unless an interface still uses it."""
         params = params or {}
@@ -368,10 +382,12 @@ class RmVlanTool(_RoutingToolBase):
             assigned = [r.get("uuid", "") for r in listed if r["if"] == device]
             if not assigned:
                 overview = await self.client._make_request("GET", INTERFACE_OVERVIEW)
+                # An empty identifier is how the overview lists an unassigned
+                # device. A missing or odd one proves nothing, so it refuses.
                 assigned = [
-                    entry.get("identifier", "")
+                    str(entry.get("identifier") or "unknown")
                     for entry in overview_entries(overview)
-                    if entry.get("device") == device
+                    if entry.get("device") == device and entry.get("identifier") != ""
                 ]
             if assigned:
                 return {
@@ -392,6 +408,30 @@ class RmVlanTool(_RoutingToolBase):
         except Exception as exc:  # noqa: BLE001
             logger.exception("Failed to delete VLAN")
             return {"status": "error", "error": str(exc)}
+
+        # An HTTP 200 answer, even an empty one, is not proof of a delete.
+        try:
+            still_listed = await self._vlan_listed(uuid)
+        except Exception as exc:  # noqa: BLE001
+            logger.warning("VLAN delete sent but could not be verified: %s", exc)
+            return {
+                "status": "error",
+                "uuid": uuid,
+                "verified": False,
+                "applied": False,
+                "error": (
+                    f"the delete was sent, but the VLANs could not be re-read: "
+                    f"{exc}. Check list_vlans before trying again."
+                ),
+            }
+        if still_listed:
+            return {
+                "status": "error",
+                "uuid": uuid,
+                "deleted": False,
+                "applied": False,
+                "error": f"the firewall still lists VLAN {uuid} after the delete",
+            }
 
         # Apply sits outside the write try: a refused reconfigure is not a
         # failed delete. Kernel VLAN devices stay until reconfigure runs.

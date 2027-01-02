@@ -16,6 +16,8 @@ ambiguous. The state asked for is the state written.
 
 from __future__ import annotations
 
+import json
+from pathlib import Path
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -43,6 +45,15 @@ ROUTE_UUID = "rt-3333"
 # A firewall always has interfaces, so "the device is gone" needs a real list.
 OTHER_INTERFACES = [{"device": "ax1", "identifier": "wan"}]
 
+# Captured rows. The last one is a device that no interface uses.
+OVERVIEW = json.loads(
+    (
+        Path(__file__).parent
+        / "fixtures/opnsense-26.7.3/interfaces_overview_export_min.json"
+    ).read_text()
+)["rows"]
+UNASSIGNED = next(r for r in OVERVIEW if r["description"] == "Unassigned Interface")
+
 VLAN_ROWS = {
     "rows": [
         {
@@ -56,6 +67,9 @@ VLAN_ROWS = {
     ],
     "total": 1,
 }
+
+NO_VLANS = {"rows": [], "total": 0}
+OTHER_ASSIGNMENTS = {"rows": [{"uuid": "wan", "if": "ax1"}], "total": 1}
 
 GW_ROWS = {
     "rows": [
@@ -140,6 +154,28 @@ def _stub(client: OPNsenseClient, responses: dict[str, Any]) -> list[dict[str, A
 
     client._make_request = AsyncMock(side_effect=fake)
     return calls
+
+
+def _stub_vlan_delete(
+    client: OPNsenseClient, responses: dict[str, Any]
+) -> list[dict[str, Any]]:
+    """Stub a firewall whose VLAN listing loses the row once it is deleted."""
+    gone: list[bool] = []
+
+    def delete() -> dict[str, Any]:
+        gone.append(True)
+        return {"result": "deleted"}
+
+    return _stub(
+        client,
+        responses
+        | {
+            "vlan_settings/del_item": delete,
+            "vlan_settings/search_item": lambda: NO_VLANS if gone else VLAN_ROWS,
+            "assignment/search_item": OTHER_ASSIGNMENTS,
+            "reconfigure": APPLY_OK,
+        },
+    )
 
 
 # --- VLAN ------------------------------------------------------------------
@@ -257,10 +293,7 @@ async def test_rm_vlan_refuses_on_a_truncated_assignment_listing() -> None:
 async def test_rm_vlan_stages_without_apply_by_default() -> None:
     """Delete stages; kernel VLAN devices stay until reconfigure."""
     client = _client()
-    calls = _stub(
-        client,
-        {"search_item": VLAN_ROWS, "overview/export": OTHER_INTERFACES},
-    )
+    calls = _stub_vlan_delete(client, {"overview/export": OTHER_INTERFACES})
 
     result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID})
 
@@ -274,14 +307,7 @@ async def test_rm_vlan_stages_without_apply_by_default() -> None:
 async def test_rm_vlan_apply_posts_reconfigure() -> None:
     """apply=true is what tears the device down after del_item."""
     client = _client()
-    calls = _stub(
-        client,
-        {
-            "search_item": VLAN_ROWS,
-            "overview/export": OTHER_INTERFACES,
-            "reconfigure": APPLY_OK,
-        },
-    )
+    calls = _stub_vlan_delete(client, {"overview/export": OTHER_INTERFACES})
 
     result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
 
@@ -296,21 +322,11 @@ async def test_rm_vlan_reports_unverified_when_device_still_in_overview() -> Non
     """Reconfigure ok is not 'device gone' — overview still listing it fails verify."""
     client = _client()
     # First overview (guard): without the device, so delete proceeds. After apply, still listed.
-    overview_calls = {"n": 0}
-
-    async def fake(method: str, endpoint: str, **kwargs: Any) -> Any:
-        if "search_item" in endpoint:
-            return VLAN_ROWS
-        if "overview/export" in endpoint:
-            overview_calls["n"] += 1
-            if overview_calls["n"] == 1:
-                return OTHER_INTERFACES
-            return [{"device": "ax0_vlan2", "identifier": "opt2"}]
-        if "reconfigure" in endpoint:
-            return APPLY_OK
-        return {"result": "deleted"}
-
-    client._make_request = AsyncMock(side_effect=fake)
+    overviews = [
+        OTHER_INTERFACES,
+        [{"device": "ax0_vlan2", "identifier": "opt2"}],
+    ]
+    _stub_vlan_delete(client, {"overview/export": lambda: overviews.pop(0)})
 
     result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
 
@@ -363,14 +379,7 @@ async def test_rm_vlan_does_not_verify_against_an_unread_overview(unread: Any) -
     client = _client()
     overviews = [OTHER_INTERFACES, unread]
 
-    async def fake(_method: str, endpoint: str, **_: Any) -> Any:
-        if "search_item" in endpoint:
-            return VLAN_ROWS
-        if "overview/export" in endpoint:
-            return overviews.pop(0)
-        return APPLY_OK if "reconfigure" in endpoint else {"result": "deleted"}
-
-    client._make_request = AsyncMock(side_effect=fake)
+    _stub_vlan_delete(client, {"overview/export": lambda: overviews.pop(0)})
 
     result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
 
@@ -378,6 +387,117 @@ async def test_rm_vlan_does_not_verify_against_an_unread_overview(unread: Any) -
     assert result["deleted"] is True
     assert result["applied"] is False
     assert result["verified"] is False
+
+
+async def test_rm_vlan_deletes_an_unassigned_device() -> None:
+    """The overview lists unassigned devices too, with an empty identifier."""
+    client = _client()
+    overviews = [[*OVERVIEW, UNASSIGNED | {"device": "ax0_vlan2"}], OVERVIEW]
+    calls = _stub_vlan_delete(client, {"overview/export": lambda: overviews.pop(0)})
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
+
+    assert result["status"] == "success"
+    assert result["deleted"] is True
+    assert result["verified"] is True
+    assert [c for c in calls if "del_item" in c["endpoint"]]
+
+
+async def test_rm_vlan_is_not_applied_while_the_unassigned_device_stays() -> None:
+    client = _client()
+    overview = [*OVERVIEW, UNASSIGNED | {"device": "ax0_vlan2"}]
+    _stub_vlan_delete(client, {"overview/export": overview})
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
+
+    assert result["deleted"] is True
+    assert result["applied"] is False
+    assert result["verified"] is False
+
+
+@pytest.mark.parametrize(
+    "rows",
+    [
+        [UNASSIGNED | {"device": "ax0_vlan2", "identifier": "opt2"}],
+        [
+            UNASSIGNED | {"device": "ax0_vlan2"},
+            {"device": "ax0_vlan2", "identifier": "opt2"},
+        ],
+        [{"device": "ax0_vlan2", "description": "Unassigned Interface"}],
+        [{"device": "ax0_vlan2", "identifier": None}],
+        [{"device": "ax0_vlan2", "identifier": {"opt2": {"selected": 1}}}],
+        {"opt2": {"device": "ax0_vlan2"}},
+    ],
+)
+async def test_rm_vlan_refuses_unless_the_identifier_is_empty(rows: Any) -> None:
+    """Only an empty identifier says unassigned; a missing one says nothing."""
+    client = _client()
+    calls = _stub_vlan_delete(client, {"overview/export": rows})
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID})
+
+    assert result["status"] == "error"
+    assert result["assigned_to"]
+    assert all(result["assigned_to"])
+    assert not [c for c in calls if "del_item" in c["endpoint"]]
+
+
+@pytest.mark.parametrize("answer", [{}, [], {"result": "not found"}])
+async def test_rm_vlan_is_an_error_while_the_vlan_is_still_listed(answer: Any) -> None:
+    """An HTTP 200 answer does not show that the row is gone."""
+    client = _client()
+    calls = _stub(
+        client,
+        {
+            "del_item": answer,
+            "vlan_settings/search_item": VLAN_ROWS,
+            "assignment/search_item": OTHER_ASSIGNMENTS,
+            "overview/export": OTHER_INTERFACES,
+        },
+    )
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
+
+    assert result["status"] == "error"
+    assert result["deleted"] is False
+    assert not [c for c in calls if "reconfigure" in c["endpoint"]]
+
+
+@pytest.mark.parametrize(
+    "unread",
+    [
+        *UNREAD,
+        {"rows": [], "total": 3},
+        {"rows": [{"tag": "2"}], "total": 1},
+        RequestError("timed out"),
+    ],
+)
+async def test_rm_vlan_does_not_claim_a_delete_it_could_not_read(unread: Any) -> None:
+    client = _client()
+    listings = [VLAN_ROWS, unread]
+
+    def listing() -> Any:
+        answer = listings.pop(0)
+        if isinstance(answer, Exception):
+            raise answer
+        return answer
+
+    calls = _stub(
+        client,
+        {
+            "vlan_settings/search_item": listing,
+            "assignment/search_item": OTHER_ASSIGNMENTS,
+            "overview/export": OTHER_INTERFACES,
+        },
+    )
+
+    result = await _confirmed(RmVlanTool(client), {"uuid": VLAN_UUID, "apply": True})
+
+    assert listings == []
+    assert result["status"] == "error"
+    assert result["verified"] is False
+    assert "deleted" not in result
+    assert not [c for c in calls if "reconfigure" in c["endpoint"]]
 
 
 @pytest.mark.asyncio
